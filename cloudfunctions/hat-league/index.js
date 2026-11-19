@@ -373,6 +373,8 @@ const actions = {
     const e = await loadLeagueEvent(d.eventId)
     if (e.error) return e.error
     const evt = e.value
+    const noView = await store.requireEventView(db, evt, r)
+    if (noView) return noView
     const closed = signupClosed(evt)
     if (closed) return closed
 

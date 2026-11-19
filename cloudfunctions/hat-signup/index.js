@@ -241,6 +241,11 @@ const actions = {
     if (e.error) return e.error
     const evt = e.value
 
+    // 群内可见的活动：没从链接进来过的人不能报名。否则只要拿到活动 id，
+    // 就能绕过"仅限群内"直接给自己占个名额。
+    const noView = await store.requireEventView(db, evt, r)
+    if (noView) return noView
+
     // 联赛的参赛单位是队伍，报名就是入队。走通用报名表会留下"报了名但没有队"的人，
     // 而这样的人在赛程里没有任何位置。
     if (eventConfig.isLeague(evt)) {

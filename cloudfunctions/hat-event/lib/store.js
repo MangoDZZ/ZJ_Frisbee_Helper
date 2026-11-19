@@ -47,15 +47,14 @@ async function loadTournament (db, tournamentId) {
  * 活动 id 一旦出现在日志、分享记录或别人的调试面板里，只挡住详情页而放过
  * 积分榜和报名名单，等于没设。所以凡是"按 eventId 读"的 action 都应该先过这里。
  *
+ * 判定只看 canViewEvent（管理身份 / 进来过的人），**不再额外查报名记录**：
+ * 报名的人一定是从链接进来过的，进来时就把 openid 记进了 visitors；
+ * 再查一遍 signup 等于给"被人手工塞进名单"留了一个后门。
+ *
  * @returns {null|object} 有权限返回 null，没权限返回可以直接 return 的错误信封
  */
 async function requireEventView (db, evt, r) {
   if (roles.canViewEvent(r, evt)) return null
-  const mine = await db.collection(signups).where({
-    eventId: evt._id, openid: r.openid, status: 'signed',
-  }).limit(1).get().catch(function () { return null })
-  const hasSignup = !!(mine && mine.data && mine.data.length > 0)
-  if (roles.canViewEvent(r, evt, { hasSignup: hasSignup })) return null
   return err('FORBIDDEN', '这个活动仅限群内成员查看，请从群里的分享链接进入')
 }
 

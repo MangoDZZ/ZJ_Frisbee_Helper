@@ -2899,19 +2899,87 @@ add('群聊可见：管理身份始终可见', async function () {
   eq(byAlice.list.length, 0)
 })
 
-add('群聊可见：已报名的人即使没有口令也能看', async function () {
+add('群聊可见：只有管理身份和"从链接进来过的人"可见，报名本身不是通行证', async function () {
   const id = await createEvent({ visibility: 'group' })
   const token = mock.get('events', id).shareToken
-  // 报名本身不需要"能看到"——他被分享了链接才来报名；这里直接造一条报名
+
+  // 直接造一条报名，模拟"被人手工塞进名单 / 早期版本报名"的账号
   mock.insert('signups', {
     eventId: id, openid: ALICE, name: '张三', gender: 'M', selfLevel: 3,
     adminLevel: null, phone: '', remark: '', status: 'signed', createTime: Date.now(),
   })
-  const d = await expectOk(as(ALICE, hatEvent, 'detail', { eventId: id }))
-  eq(d.mySignup.name, '张三', '报过名就看得到，不需要再带口令')
+
+  // 1. 名单里看不到：可见性只认管理身份和 visitor
+  const before = await expectOk(as(ALICE, hatEvent, 'list', {}))
+  eq(before.list.length, 0, '只有报名、没进过链接的人不该出现在列表里')
+
+  // 2. 打开详情时把他补录成 visitor（历史数据修复），这次之后不再依赖报名
+  await expectOk(as(ALICE, hatEvent, 'detail', { eventId: id }), '报名者首次打开应被放行并补录')
+  const doc = mock.get('events', id)
+  ok(doc.visitors.indexOf(ALICE) >= 0, '补录必须当场落库')
+
+  // 3. 删掉报名也照样能看到——依据是 visitor，不是 signup
+  mock.all('signups').filter(function (s) { return s.openid === ALICE })
+    .forEach(function (s) { mock.update('signups', s._id, { status: 'cancelled' }) })
+  const after = await expectOk(as(ALICE, hatEvent, 'list', {}))
+  eq(after.list.length, 1, '进来过的人之后一直可见')
+  await expectOk(as(ALICE, hatEvent, 'detail', { eventId: id }))
+
+  // 4. 别人依然看不到，也进不来
+  await expectErr(as(BOB, hatEvent, 'detail', { eventId: id }), 'FORBIDDEN')
+  const others = await expectOk(as(BOB, hatEvent, 'list', {}))
+  eq(others.list.length, 0)
+  ok(token)
+})
+
+add('群聊可见：进来过的人打开一次就当场落库（云函数返回后进程会被冻结）', async function () {
+  const id = await createEvent({ visibility: 'group' })
+  const token = mock.get('events', id).shareToken
+
+  await expectOk(as(ALICE, hatEvent, 'detail', { eventId: id, t: token }))
+  // 不 await 的写会丢；这里断言"这次调用返回时已经写好了"
+  ok(mock.get('events', id).visitors.indexOf(ALICE) >= 0)
+})
+
+add('群聊可见：v1.1.3 之前创建的活动没有 visitors 字段，也能补录', async function () {
+  const id = await createEvent({ visibility: 'group' })
+  const token = mock.get('events', id).shareToken
+  // 删掉字段，模拟老文档（addToSet 对不存在的字段会报错）
+  mock.update('events', id, { visitors: undefined })
+  eq(mock.get('events', id).visitors, undefined)
+
+  // 这条路径会命中 addToSet 的报错并走兜底，日志是预期的，收走它别污染输出
+  const logs = []
+  const realError = console.error
+  console.error = function () { logs.push(Array.prototype.join.call(arguments, ' ')) }
+  try {
+    await expectOk(as(ALICE, hatEvent, 'detail', { eventId: id, t: token }))
+  } finally {
+    console.error = realError
+  }
+  ok(logs.length >= 1, '应该记录了一次退化写入的日志')
+  eq(JSON.stringify(mock.get('events', id).visitors), JSON.stringify([ALICE]))
   const list = await expectOk(as(ALICE, hatEvent, 'list', {}))
   eq(list.list.length, 1)
-  ok(token)
+})
+
+add('群聊可见：没从链接进来过的人不能给自己报名', async function () {
+  const id = await createEvent({ visibility: 'group' })
+  await expectErr(as(ALICE, hatSignup, 'submit',
+    Object.assign({ eventId: id }, signupForm())), 'FORBIDDEN', '报名也要先能看到活动')
+
+  // 拿到口令进来过之后就能正常报名
+  const token = mock.get('events', id).shareToken
+  await expectOk(as(ALICE, hatEvent, 'detail', { eventId: id, t: token }))
+  await expectOk(as(ALICE, hatSignup, 'submit',
+    Object.assign({ eventId: id }, signupForm())), '进来过之后可以报名')
+})
+
+add('群聊可见：积分榜/得分榜这些出口同样拒绝没进来过的人', async function () {
+  const id = await createEvent({ visibility: 'group' })
+  await expectErr(as(ALICE, hatMatch, 'leaderboard', { eventId: id }), 'FORBIDDEN')
+  await expectErr(as(ALICE, hatMatch, 'pointStats', { eventId: id }), 'FORBIDDEN')
+  await expectErr(as(ALICE, hatMatch, 'myStats', { eventId: id }), 'FORBIDDEN')
 })
 
 add('群聊可见：公开活动不受影响，口令字段为空', async function () {

@@ -84,27 +84,29 @@ function canManageEvent (r, evt) {
 /**
  * 谁能**看到**这场活动。
  *
- * 「仅限群聊转发可见」的活动不进公开列表，也不允许靠猜 id 打开：只有管理身份、
- * 已经报名的人、以及**通过带 token 的分享链接进来过**的人能看到。
+ * 「仅限群聊转发可见」的活动不进公开列表，也不允许靠猜 id 打开。可见的只有两种人：
  *
- * 为什么要有"进来过"这一条：群里有人点开链接报了名，之后从「最近使用」重新进入、
- * 或者在活动列表里找它，都不该突然消失。所以第一次用正确 token 打开时会把它记进
- * evt.visitors，此后这个人就正常可见了。
+ *  1. 管理身份（组织者 / 管理员 / 活动创建者）
+ *  2. **通过带口令的分享链接进来过的人**——也就是 evt.visitors 里有他的 openid
+ *
+ * 第二条是"进来过就一直能看到"的唯一依据：他在群里点开过链接，之后从「最近使用」
+ * 或活动列表回来找它，不该突然消失。所以正确口令打开详情时必须把 openid 记进 visitors，
+ * 而且**必须等写入完成再返回**——云函数把响应发出去之后进程会被冻结，没 await 的写
+ * 有很大概率根本没执行，那就会表现成"进来过还是看不到"。
  *
  * 注意这是**可见性**判定，不是权限：能看到不等于能操作任何东西，那些仍然由
  * canManageEvent 和各自的业务校验把关。
  *
- * @param {object} r        调用者角色
- * @param {object} evt      活动文档
- * @param {object} [opts]   { hasSignup: 调用者是否已报名 }
+ * @param {object} r    调用者角色
+ * @param {object} evt  活动文档
  */
-function canViewEvent (r, evt, opts) {
+function canViewEvent (r, evt) {
   if (!evt) return false
   if (evt.visibility !== 'group') return true
   if (canManageEvent(r, evt)) return true
-  if (opts && opts.hasSignup) return true
+  if (!r || !r.openid) return false
   const visitors = Array.isArray(evt.visitors) ? evt.visitors : []
-  return !!r && visitors.indexOf(r.openid) >= 0
+  return visitors.indexOf(r.openid) >= 0
 }
 
 module.exports = {

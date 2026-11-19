@@ -157,16 +157,32 @@ function requireManage (evt, r) {
 /**
  * 记录"这个人通过分享链接进来过"，之后他在列表里就能看到这场活动。
  *
- * 用 addToSet 而不是读出来再写回去：并发进来两个人时后者不会把前者覆盖掉。
- * 也刻意不 await 失败——记不上只是下次还得从群链接进来，不该让详情页打不开。
+ * 两个必须注意的点（都真的出过问题）：
+ *
+ *  1. **调用方必须 await**。云函数把响应发出去之后进程会被冻结，没 await 的写
+ *     有很大概率根本没落库——表现就是"点过链接、下次还是看不到"。
+ *  2. **老文档可能没有 visitors 字段**（v1.1.3 之前创建的活动）。对不存在的字段用
+ *     addToSet 会直接报错，所以失败时退回"读出数组、拼进去、整体 set"。
+ *
+ * 用 addToSet 而不是读改写，是为了并发进来两个人时不互相覆盖。
  */
-function noteVisitor (eventId, openid, evt) {
-  if (!openid) return Promise.resolve()
+async function noteVisitor (eventId, openid, evt) {
+  if (!openid) return
   const visitors = Array.isArray(evt.visitors) ? evt.visitors : []
-  if (visitors.indexOf(openid) >= 0) return Promise.resolve()
-  if (visitors.length >= MAX_VISITORS) return Promise.resolve()
-  return events.doc(eventId).update({ data: { visitors: _.addToSet(openid) } })
-    .catch(function () {})
+  if (visitors.indexOf(openid) >= 0) return
+  if (visitors.length >= MAX_VISITORS) return
+  try {
+    await events.doc(eventId).update({ data: { visitors: _.addToSet(openid) } })
+  } catch (e) {
+    // 字段不存在时会报错；退回整体赋值。并发下可能丢一条，但"能看到"这件事
+    // 只要他下次还点链接就会再记一次，代价可接受。
+    console.error('[hat-event] addToSet 失败，改为整体写入 visitors', e)
+    await events.doc(eventId).update({
+      data: { visitors: _.set(visitors.concat([openid])) },
+    }).catch(function (e2) {
+      console.error('[hat-event] 写入 visitors 失败 eventId=' + eventId, e2)
+    })
+  }
 }
 
 const actions = {
@@ -281,7 +297,7 @@ const actions = {
     for (let i = 0; i < list.length; i++) {
       const e = list[i]
       // 「仅限群聊转发可见」的活动不能出现在公开列表里，否则等于没设。
-      if (!roles.canViewEvent(r, e, { hasSignup: !!signedIds[e._id] })) continue
+      if (!roles.canViewEvent(r, e)) continue
       out.push({
         _id: e._id,
         name: e.name,
@@ -311,6 +327,12 @@ const actions = {
    *
    * 「仅限群聊转发可见」的活动要凭分享口令进：口令对得上就记一笔 visitor，
    * 之后这个人再看列表就能看到它（见 roles.canViewEvent）。
+   *
+   * 两种"还没进来过"的人会被放行并补记为 visitor：
+   *  - 口令正确的人（正常入口）
+   *  - 已经报过名的人：**历史数据修复**。在 noteVisitor 会丢写的那段时间里报的名，
+   *    有 signup 但没有 visitor 记录，按新规则会被自己拦住；这里把他们补录进来，
+   *    之后就不再依赖 signup 了（退队、删报名都不影响可见性）。
    */
   async detail (d, r) {
     const e = await store.loadEvent(db, d.eventId)
@@ -325,14 +347,14 @@ const actions = {
     }).limit(1).get()
     const mySignup = (mine.data && mine.data[0]) || null
 
-    const visible = roles.canViewEvent(r, evt, { hasSignup: !!mySignup })
-    if (!visible) {
+    if (!roles.canViewEvent(r, evt)) {
       const token = trimStr(d.t)
-      if (!token || token !== trimStr(evt.shareToken)) {
+      const tokenOk = !!token && token === trimStr(evt.shareToken)
+      if (!tokenOk && !mySignup) {
         return err('FORBIDDEN', '这个活动仅限群内成员查看，请从群里的分享链接进入')
       }
-      // 口令对得上：记一笔，之后他在活动列表里也能看到这场活动
-      noteVisitor(evt._id, r.openid, evt)
+      // 必须等写入完成再返回：响应发出去之后进程就被冻结了，没 await 的写会丢
+      await noteVisitor(evt._id, r.openid, evt)
     }
 
     const fields = eventConfig.effectiveSignupFields(eventConfig.typeOf(evt), evt.signupFields)

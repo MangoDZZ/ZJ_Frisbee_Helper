@@ -81,9 +81,12 @@ function applyPatch (doc, patch) {
       else if (v.op === 'set') doc[k] = clone(v.value)
       else if (v.op === 'remove') delete doc[k]
       else if (v.op === 'addToSet') {
-        const arr = Array.isArray(doc[k]) ? doc[k] : []
-        if (arr.indexOf(v.value) < 0) arr.push(clone(v.value))
-        doc[k] = arr
+        // 真实云数据库对非数组字段用 addToSet 会直接报错，这里必须一致，
+        // 否则"老文档没有这个字段"的分支在本机永远走不到。
+        if (!Array.isArray(doc[k])) {
+          throw new Error('Cannot apply addToSet to a non-array field: ' + k)
+        }
+        if (doc[k].indexOf(v.value) < 0) doc[k].push(clone(v.value))
       } else if (v.op === 'push') {
         const arr = Array.isArray(doc[k]) ? doc[k] : []
         doc[k] = arr.concat(clone(v.value))

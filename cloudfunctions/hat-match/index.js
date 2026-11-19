@@ -1369,6 +1369,9 @@ const actions = {
     const e = await store.loadEvent(db, d.eventId)
     if (e.error) return e.error
     const evt = e.value
+    // 群内可见的活动：连"我的数据"也不能对没进来过的人开放（它会回活动名）
+    const noView = await store.requireEventView(db, evt, r)
+    if (noView) return noView
 
     const mine = await signups.where({
       eventId: evt._id, openid: r.openid, status: 'signed',
