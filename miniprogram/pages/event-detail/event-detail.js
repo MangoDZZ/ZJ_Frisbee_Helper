@@ -14,6 +14,9 @@ Page({
     failMessage: '',
     event: null,
     boardLabel: '积分榜',
+    isLeague: false,
+    leagueTeamCount: 0,
+    leagueFixtureCount: 0,
     isOwner: false,
     canManage: false,
     mySignup: null,
@@ -70,6 +73,7 @@ Page({
           failMessage: '',
           event: e,
           boardLabel: eventConfig.boardLabel(e.type),
+          isLeague: eventConfig.isLeagueType(e.type),
           // 服务端认了口令会回传它，之后分享给别人才带得出去
           shareToken: d.shareToken || that.data.shareToken,
           isOwner: !!d.isOwner,
@@ -90,7 +94,14 @@ Page({
             : expired ? '已截止'
               : full ? '名额已满' : '',
         })
-        return Promise.all([that.loadTournaments(), that.loadRecentMatches()])
+        // 联赛没有赛事/分队/比赛摘要，它有自己的队伍与赛程页
+        if (eventConfig.isLeagueType(e.type)) {
+          return that.loadLeagueSummary()
+        }
+        return Promise.all([
+          that.loadTournaments(),
+          that.loadRecentMatches(),
+        ])
       })
       .catch(function (err) {
         that.setData({ loading: false, failMessage: err.message })
@@ -134,6 +145,26 @@ Page({
         // 摘要失败不影响详情页主体，静默留空即可
         that.setData({ recentMatches: [] })
       })
+  },
+
+  /** 联赛摘要：队伍数与场次数。失败就静默留空，不影响详情页主体。 */
+  loadLeagueSummary: function () {
+    const that = this
+    return Promise.all([
+      api.league('listLeagueTeams', { eventId: this.data.eventId },
+        { loading: false, toastError: false }).catch(function () { return null }),
+      api.league('listFixtures', { eventId: this.data.eventId },
+        { loading: false, toastError: false }).catch(function () { return null }),
+    ]).then(function (r) {
+      that.setData({
+        leagueTeamCount: (r[0] && r[0].teamCount) || 0,
+        leagueFixtureCount: (r[1] && r[1].list ? r[1].list.length : 0),
+      })
+    })
+  },
+
+  goLeague: function () {
+    wx.navigateTo({ url: '/pages/league/league?eventId=' + this.data.eventId })
   },
 
   goSignup: function () {

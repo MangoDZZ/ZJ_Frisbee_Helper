@@ -414,6 +414,193 @@ function computeTeamRecords (matches, division) {
   return out
 }
 
+/**
+ * 联赛积分榜：按**队伍**汇总胜平负、得分失分与积分。
+ *
+ * 与 computeTeamRecords 的区别（所以没有合并成一个函数）：
+ *  - 联赛的平局是正常结果，必须计入 played/drawn；HAT 的"平局"只可能是比赛中
+ *  - 联赛有整队弃权，按一个约定比分判负，而不是个人 -3 分
+ *  - 联赛要算积分（胜 3 平 1 负 0，可配置）
+ *
+ * @param {Array} teams     [{ _id, name }]
+ * @param {Array} matchList 已录入的比赛（带 teamAId / teamBId / scoreA / scoreB）
+ * @param {Array} fixtures   赛程（只用来读整队弃权：status=finished 且 forfeitTeamId 非空、无 matchId）
+ * @param {object} [opts]   { pointsWin, pointsDraw, pointsLoss, forfeitScore }
+ */
+function computeLeagueTable (teams, matchList, fixtures, opts) {
+  const o = opts || {}
+  const win = num(o.pointsWin, 3)
+  const draw = num(o.pointsDraw, 1)
+  const loss = num(o.pointsLoss, 0)
+  const forfeitScore = num(o.forfeitScore, 13)
+
+  const rows = []
+  const byId = {}
+  const list = asArray(teams)
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i]
+    const row = {
+      teamId: t._id,
+      name: t.name,
+      played: 0,
+      won: 0,
+      drawn: 0,
+      lost: 0,
+      scoreFor: 0,
+      scoreAgainst: 0,
+      diff: 0,
+      forfeitCount: 0,
+      points: 0,
+    }
+    rows.push(row)
+    byId[t._id] = row
+  }
+
+  const played = asArray(matchList)
+  for (let i = 0; i < played.length; i++) {
+    const m = played[i]
+    const a = byId[m.teamAId]
+    const b = byId[m.teamBId]
+    if (!a || !b) continue
+    a.played++
+    b.played++
+    a.scoreFor += m.scoreA
+    a.scoreAgainst += m.scoreB
+    b.scoreFor += m.scoreB
+    b.scoreAgainst += m.scoreA
+    if (m.scoreA > m.scoreB) {
+      a.won++
+      b.lost++
+    } else if (m.scoreA < m.scoreB) {
+      b.won++
+      a.lost++
+    } else {
+      a.drawn++
+      b.drawn++
+    }
+  }
+
+  const fixturesList = asArray(fixtures)
+  for (let i = 0; i < fixturesList.length; i++) {
+    const f = fixturesList[i]
+    if (!f.forfeitTeamId) continue
+    if (f.status !== 'finished') continue
+    // 已经录了比赛记录的场次以比赛记录为准，弃权标记不再叠加
+    if (f.matchId) continue
+    const loserId = f.forfeitTeamId
+    const winnerId = loserId === f.teamAId ? f.teamBId : f.teamAId
+    const w = byId[winnerId]
+    const l = byId[loserId]
+    if (!w || !l) continue
+    w.played++
+    l.played++
+    w.scoreFor += forfeitScore
+    l.scoreAgainst += forfeitScore
+    w.won++
+    l.lost++
+    l.forfeitCount++
+  }
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    r.diff = r.scoreFor - r.scoreAgainst
+    r.points = r.won * win + r.drawn * draw + r.lost * loss
+  }
+  return rows
+}
+
+/**
+ * 给联赛积分榜排名次。
+ *
+ * 排序依据（plan v1.2.0 第 6 条）：积分 → 相互战绩 → 净胜分 → 总得分 → 队名。
+ *
+ * "相互战绩"只算**并列队伍之间**的比赛（小联赛积分），这是足球/飞盘联赛的通行做法：
+ * 用全联赛总分比较会让"欺负弱队刷净胜球"变成最优策略。
+ *
+ * 四项完全相同则并列同名次——不给它硬造一个先后，否则名次会随队伍 id 变。
+ */
+function rankTeamRows (rows, matchList, opts) {
+  const o = opts || {}
+  const win = num(o.pointsWin, 3)
+  const draw = num(o.pointsDraw, 1)
+  const loss = num(o.pointsLoss, 0)
+  const played = asArray(matchList)
+
+  const base = asArray(rows).slice()
+  base.sort(function (a, b) { return b.points - a.points })
+
+  const out = []
+  let i = 0
+  while (i < base.length) {
+    let j = i
+    while (j < base.length && base[j].points === base[i].points) j++
+    const group = base.slice(i, j)
+
+    const withH2h = group.map(function (r) {
+      return Object.assign({}, r, {
+        h2h: group.length > 1
+          ? headToHeadPoints(r.teamId, group.map(function (x) { return x.teamId }),
+            played, { win: win, draw: draw, loss: loss })
+          : 0,
+      })
+    })
+    withH2h.sort(function (a, b) {
+      if (b.h2h !== a.h2h) return b.h2h - a.h2h
+      if (b.diff !== a.diff) return b.diff - a.diff
+      if (b.scoreFor !== a.scoreFor) return b.scoreFor - a.scoreFor
+      return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN')
+    })
+    for (let k = 0; k < withH2h.length; k++) out.push(withH2h[k])
+    i = j
+  }
+
+  let rank = 0
+  let prevKey = null
+  for (let k = 0; k < out.length; k++) {
+    const r = out[k]
+    r.diff = r.scoreFor - r.scoreAgainst
+    const key = [r.points, r.h2h, r.diff, r.scoreFor].join('|')
+    if (key !== prevKey) {
+      rank = k + 1
+      prevKey = key
+    }
+    r.rank = rank
+  }
+  return out
+}
+
+/** 一支队在"并列组内部"的积分。 */
+function headToHeadPoints (teamId, peerIds, matchList, p) {
+  const peers = {}
+  for (let i = 0; i < peerIds.length; i++) peers[peerIds[i]] = true
+  let pts = 0
+  for (let i = 0; i < matchList.length; i++) {
+    const m = matchList[i]
+    let mine = null
+    let theirs = null
+    if (m.teamAId === teamId) {
+      mine = m.scoreA
+      theirs = m.scoreB
+    } else if (m.teamBId === teamId) {
+      mine = m.scoreB
+      theirs = m.scoreA
+    } else {
+      continue
+    }
+    const other = m.teamAId === teamId ? m.teamBId : m.teamAId
+    if (!peers[other]) continue
+    if (mine > theirs) pts += p.win
+    else if (mine === theirs) pts += p.draw
+    else pts += p.loss
+  }
+  return pts
+}
+
+function num (v, fallback) {
+  const n = Number(v)
+  return isFinite(n) ? n : fallback
+}
+
 module.exports = {
   WIN: WIN,
   LOSS: LOSS,
@@ -429,4 +616,6 @@ module.exports = {
   computePointStats: computePointStats,
   computeMyPoints: computeMyPoints,
   computeTeamRecords: computeTeamRecords,
+  computeLeagueTable: computeLeagueTable,
+  rankTeamRows: rankTeamRows,
 }

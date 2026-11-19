@@ -1,0 +1,112 @@
+/* 顶部三个 tab：队伍 / 赛程 / 积分榜 */
+.tabs {
+  display: flex;
+  margin: 16rpx 0;
+  background: #fff;
+  border-radius: 12rpx;
+  overflow: hidden;
+}
+.tab {
+  flex: 1;
+  padding: 22rpx 0;
+  text-align: center;
+  font-size: 28rpx;
+  color: #6b7280;
+}
+.tab-on {
+  color: var(--theme);
+  font-weight: 600;
+  box-shadow: inset 0 -4rpx 0 var(--theme);
+}
+
+/* 赛程：每一场一行 */
+.fix-row {
+  padding: 16rpx 0;
+  border-bottom: 2rpx solid #f4f5f7;
+}
+.fix-row:last-child { border-bottom: none; }
+.fix-main { flex: 1; min-width: 0; }
+.fix-score {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: var(--theme-ink);
+  padding: 0 16rpx;
+}
+.fix-ops {
+  display: flex;
+  justify-content: flex-end;
+  gap: 24rpx;
+  margin-top: 8rpx;
+}
+.fix-forfeit { color: #b4322c; }
+.link {
+  font-size: 24rpx;
+  color: var(--theme);
+}
+
+/* 联赛积分榜：七列，数字列定宽 */
+.tb-head {
+  display: flex;
+  align-items: center;
+  padding-bottom: 12rpx;
+  border-bottom: 2rpx solid #eef0f2;
+  font-size: 22rpx;
+  color: #8a9099;
+}
+.tb-row {
+  display: flex;
+  align-items: center;
+  padding: 16rpx 0;
+  border-bottom: 2rpx solid #f4f5f7;
+}
+.tb-row:last-child { border-bottom: none; }
+.tb-rank {
+  width: 80rpx;
+  flex: none;
+  text-align: center;
+  font-size: 26rpx;
+  color: #6b7280;
+}
+.rank-top {
+  font-weight: 700;
+  color: #fff;
+  border-radius: 50%;
+  width: 44rpx;
+  height: 44rpx;
+  line-height: 44rpx;
+  display: inline-block;
+  text-align: center;
+  font-size: 24rpx;
+}
+.rank-1 { background: #d9a21c; }
+.rank-2 { background: #9aa3ad; }
+.rank-3 { background: #b47d4e; }
+.tb-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 28rpx;
+}
+.tb-num {
+  width: 56rpx;
+  flex: none;
+  text-align: center;
+  font-size: 26rpx;
+  color: #4b5563;
+}
+.tb-diff {
+  width: 96rpx;
+  flex: none;
+  text-align: right;
+  font-size: 26rpx;
+  color: #4b5563;
+}
+.tb-pts {
+  width: 84rpx;
+  flex: none;
+  text-align: right;
+  font-size: 32rpx;
+  font-weight: 700;
+  color: var(--theme);
+}

@@ -1,0 +1,67 @@
+<view class="page">
+  <view wx:if="{{failMessage}}" class="banner banner-error">{{failMessage}}</view>
+  <view wx:if="{{loading}}" class="empty">加载中…</view>
+
+  <block wx:elif="{{!failMessage}}">
+    <view class="card">
+      <view class="card-title">{{eventName}}</view>
+      <view class="card-meta">{{isDept ? '院系联赛' : '俱乐部联赛'}}</view>
+      <view class="field-hint">{{hint}}</view>
+    </view>
+
+    <view class="card">
+      <view class="card-title">队伍</view>
+      <view class="field gap">
+        <view class="field-label">队伍名称 <text class="req">*</text></view>
+        <input class="field-input" value="{{form.teamName}}" data-field="teamName"
+               bindinput="onInput" placeholder="例：飞盘社一队" maxlength="20" />
+      </view>
+
+      <view wx:if="{{isDept}}" class="field">
+        <view class="field-label">所属院系 <text class="req">*</text></view>
+        <view class="dept-wrap">
+          <view wx:for="{{departments}}" wx:key="key"
+                class="dept-chip {{item.on ? 'dept-on' : ''}}"
+                data-index="{{index}}" bindtap="toggleDept">{{item.key}}</view>
+        </view>
+        <view class="field-hint">点选，最多 3 个（联队）。通过审核后一个院系只能属于一支队。</view>
+      </view>
+    </view>
+
+    <view class="card">
+      <view class="card-title">队长本人信息</view>
+      <view class="field-hint">建队即完成你的联赛报名。联赛要核验身份，四项都要填。</view>
+
+      <view class="field gap">
+        <view class="field-label">姓名 / 昵称 <text class="req">*</text></view>
+        <input class="field-input" value="{{form.name}}" data-field="name"
+               bindinput="onInput" placeholder="真实姓名" maxlength="20" />
+      </view>
+      <view class="field">
+        <view class="field-label">性别 <text class="req">*</text></view>
+        <view class="options">
+          <view class="option {{form.gender === 'M' ? 'option-on' : ''}}"
+                data-value="M" bindtap="pickGender">男</view>
+          <view class="option {{form.gender === 'F' ? 'option-on' : ''}}"
+                data-value="F" bindtap="pickGender">女</view>
+        </view>
+      </view>
+      <view class="field">
+        <view class="field-label">班级 <text class="req">*</text></view>
+        <input class="field-input" value="{{form.className}}" data-field="className"
+               bindinput="onInput" placeholder="例：计科 21-1" maxlength="30" />
+      </view>
+      <view class="field">
+        <view class="field-label">学号 <text class="req">*</text></view>
+        <input class="field-input" value="{{form.studentId}}" data-field="studentId"
+               bindinput="onInput" placeholder="用于核验院系归属" maxlength="30" />
+      </view>
+    </view>
+
+    <view class="footer-spacer"></view>
+  </block>
+</view>
+
+<view wx:if="{{!loading && !failMessage}}" class="footer-bar">
+  <button class="btn" bindtap="submit" disabled="{{submitting}}">提交审核</button>
+</view>

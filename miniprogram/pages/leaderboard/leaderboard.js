@@ -18,6 +18,9 @@ Page({
     tournamentName: '',
     hasDivision: false,
     matchCount: 0,
+    teamCount: 0,
+    leagueTeams: [],
+    leagueRulesText: '',
     teams: [],
     rows: [],
     totals: null,
@@ -51,7 +54,7 @@ Page({
     return api.match('leaderboard', { eventId: this.data.eventId },
       { loading: false, toastError: false })
       .then(function (d) {
-        const mode = d.mode === 'team' ? 'team' : 'personal'
+        const mode = d.mode === 'team' ? 'team' : d.mode === 'league' ? 'league' : 'personal'
         const boardLabel = eventConfig.boardLabel(d.eventType)
         // 经典 HAT 这一页显示的是队伍胜负，导航标题跟着类型走
         wx.setNavigationBarTitle({ title: boardLabel })
@@ -65,6 +68,19 @@ Page({
           tournamentName: d.tournamentName || '',
           hasDivision: !!d.hasDivision,
           matchCount: d.matchCount || 0,
+          teamCount: d.teamCount || 0,
+          leagueTeams: (d.teams || []).map(function (t) {
+            return Object.assign({}, t, {
+              diffText: (t.diff > 0 ? '+' : '') + t.diff,
+              recordText: t.played + ' 场 ' + t.won + ' 胜 ' + t.drawn + ' 平 ' + t.lost + ' 负',
+              forfeitText: t.forfeitCount > 0 ? '弃权 ' + t.forfeitCount + ' 场' : '',
+              rankClass: t.rank <= 3 && t.played > 0 ? 'rank-top rank-' + t.rank : '',
+            })
+          }),
+          leagueRulesText: d.rules && d.mode === 'league'
+            ? '胜 ' + d.rules.win + ' 分 · 平 ' + d.rules.draw + ' 分 · 负 ' +
+              d.rules.loss + ' 分 · 弃权判 0:' + d.rules.forfeitScore
+            : '',
           teams: (d.teams || []).map(function (t) {
             return Object.assign({}, t, {
               diffText: (t.diff > 0 ? '+' : '') + t.diff,

@@ -1,0 +1,158 @@
+<view class="page">
+  <view wx:if="{{failMessage}}" class="banner banner-error">{{failMessage}}</view>
+  <view wx:if="{{loading}}" class="empty">加载中…</view>
+
+  <block wx:elif="{{!failMessage}}">
+    <view class="card">
+      <view class="row-between">
+        <text class="card-title">{{eventName}}</text>
+        <text class="tag tag-open">{{isDept ? '院系联赛' : '俱乐部联赛'}}</text>
+      </view>
+      <view class="card-meta">{{configText}}</view>
+      <view wx:if="{{isOrganizer}}" class="btn-bar gap">
+        <button class="btn btn-plain btn-sm" bindtap="goEdit">联赛设置</button>
+        <button class="btn btn-ghost btn-sm" bindtap="goManage">名单管理</button>
+      </view>
+    </view>
+
+    <view class="tabs">
+      <view class="tab {{tab === 'teams' ? 'tab-on' : ''}}" data-tab="teams" bindtap="switchTab">
+        队伍 {{teamCount}}
+      </view>
+      <view class="tab {{tab === 'schedule' ? 'tab-on' : ''}}" data-tab="schedule" bindtap="switchTab">
+        赛程 {{fixtureCount}}
+      </view>
+      <view class="tab {{tab === 'table' ? 'tab-on' : ''}}" data-tab="table" bindtap="switchTab">
+        {{boardLabel}}
+      </view>
+    </view>
+
+    <!-- ---------------------------------------------------------------- 队伍 -->
+    <block wx:if="{{tab === 'teams'}}">
+      <view wx:if="{{isDept}}" class="field-hint">
+        一院一队。小院系凑不齐人可以两院联合组队，由建队时勾选多个院系表达。
+      </view>
+
+      <view wx:for="{{teams}}" wx:key="_id" class="card">
+        <view class="row-between" data-id="{{item._id}}" bindtap="openTeam">
+          <text class="card-title">{{item.name}}</text>
+          <text class="tag {{item.statusClass}}">{{item.statusText}}</text>
+        </view>
+        <view class="card-meta">
+          {{item.memberCount}} 人{{item.captainName ? ' · 队长 ' + item.captainName : ''}}
+          {{item.departmentKeys.length > 0 ? ' · ' + item.departmentKeys : ''}}
+        </view>
+        <view wx:if="{{item.rejectReason}}" class="muted small">未通过原因：{{item.rejectReason}}</view>
+        <view wx:if="{{item.pendingRequests > 0}}" class="banner banner-info gap">
+          有 {{item.pendingRequests}} 条入队申请等你处理
+        </view>
+
+        <view wx:if="{{isOrganizer && item.status === 'pending'}}" class="btn-bar gap">
+          <button class="btn btn-ghost btn-sm" catchtap="rejectTeam" data-id="{{item._id}}">不通过</button>
+          <button class="btn btn-sm" catchtap="approveTeam" data-id="{{item._id}}">通过审核</button>
+        </view>
+      </view>
+
+      <view wx:if="{{teams.length === 0}}" class="empty">
+        <view class="empty-title">还没有队伍</view>
+        <view class="small">{{isOrganizer ? '等待参赛者建队，或者先建几支队伍占位' : '还没有人建队，你可以第一个建'}}</view>
+      </view>
+
+      <view wx:if="{{isOrganizer && lockedTeamCount === 0 && teamCount >= 2}}" class="card">
+        <view class="card-title">可以锁定报名了</view>
+        <view class="field-hint">
+          锁定后队伍不能再增减队员，接着就能生成赛程。锁定前会检查每支队伍是否满足大名单下限。
+        </view>
+        <button class="btn btn-plain gap" bindtap="lockTeams">锁定报名</button>
+      </view>
+    </block>
+
+    <!-- ---------------------------------------------------------------- 赛程 -->
+    <block wx:elif="{{tab === 'schedule'}}">
+      <view wx:if="{{fixtureCount === 0}}" class="empty">
+        <view class="empty-title">还没有赛程</view>
+        <view class="small">
+          {{isOrganizer ? '队伍审核通过并锁定后，可以一键生成单/双循环赛程' : '组织者还没有发布赛程'}}
+        </view>
+      </view>
+
+      <view wx:for="{{rounds}}" wx:key="round" class="card">
+        <view class="card-title">第 {{item.round}} 轮</view>
+        <view wx:for="{{item.list}}" wx:for-item="f" wx:key="_id" class="fix-row">
+          <view class="fix-main" data-id="{{f._id}}" data-status="{{f.status}}" bindtap="openFixture">
+            <view class="row-between">
+              <text class="strong">{{f.teamAName}}</text>
+              <text class="fix-score">{{f.scoreText}}</text>
+              <text class="strong">{{f.teamBName}}</text>
+            </view>
+            <view class="muted small">
+              <text class="tag {{f.statusClass}}">{{f.statusText}}</text>
+              <text wx:if="{{f.timeText}}"> {{f.timeText}}</text>
+              <text wx:if="{{f.venue}}"> · {{f.venue}}</text>
+              <text wx:if="{{f.forfeitText}}" class="fix-forfeit"> · {{f.forfeitText}}</text>
+            </view>
+          </view>
+          <view wx:if="{{isOrganizer && !f.matchId && f.status !== 'cancelled'}}" class="fix-ops">
+            <text class="link" data-id="{{f._id}}" data-a="{{f.teamAId}}" data-b="{{f.teamBId}}"
+                  data-an="{{f.teamAName}}" data-bn="{{f.teamBName}}" catchtap="forfeit">弃权登记</text>
+            <text class="link" data-id="{{f._id}}" catchtap="editFixture">改期</text>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- ---------------------------------------------------------------- 积分榜 -->
+    <block wx:else>
+      <view wx:if="{{tableFailText}}" class="banner banner-info">{{tableFailText}}</view>
+
+      <view class="card">
+        <view class="card-title">{{boardLabel}}</view>
+        <view class="card-meta">
+          已记录 {{matchCount}} 场比赛{{liveMatchCount > 0 ? '（' + liveMatchCount + ' 场进行中）' : ''}}
+        </view>
+        <view wx:if="{{tableRulesText}}" class="field-hint">{{tableRulesText}}</view>
+        <view class="field-hint">并列时依次比相互战绩、净胜分、总得分。</view>
+      </view>
+
+      <view wx:if="{{table.length > 0}}" class="card">
+        <view class="tb-head">
+          <text class="tb-rank">名次</text>
+          <text class="tb-name">队伍</text>
+          <text class="tb-num">胜</text>
+          <text class="tb-num">平</text>
+          <text class="tb-num">负</text>
+          <text class="tb-diff">净胜</text>
+          <text class="tb-pts">积分</text>
+        </view>
+        <view wx:for="{{table}}" wx:key="teamId" class="tb-row">
+          <text class="tb-rank {{item.rankClass}}">{{item.rank}}</text>
+          <view class="tb-name">
+            <text class="strong">{{item.name}}</text>
+            <text class="muted small">{{item.recordText}}</text>
+            <text wx:if="{{item.forfeitText}}" class="muted small fix-forfeit">{{item.forfeitText}}</text>
+          </view>
+          <text class="tb-num">{{item.won}}</text>
+          <text class="tb-num">{{item.drawn}}</text>
+          <text class="tb-num">{{item.lost}}</text>
+          <text class="tb-diff">{{item.diffText}}</text>
+          <text class="tb-pts">{{item.points}}</text>
+        </view>
+      </view>
+
+      <view wx:if="{{table.length === 0 && !tableFailText}}" class="empty">
+        <view class="empty-title">还没有成绩</view>
+        <view class="small">打完一场并录入比分后，这里就会出现排名</view>
+      </view>
+    </block>
+
+    <view class="footer-spacer"></view>
+  </block>
+</view>
+
+<view wx:if="{{!loading && !failMessage}}" class="footer-bar">
+  <button wx:if="{{tab === 'teams' && canCreateTeam}}" class="btn" bindtap="createTeam">建队报名</button>
+  <button wx:elif="{{tab === 'schedule' && isOrganizer && canGenerate}}" class="btn" bindtap="generate">生成赛程</button>
+  <button wx:elif="{{tab === 'schedule' && isOrganizer}}" class="btn btn-plain" bindtap="addFixture">添加比赛</button>
+  <button wx:elif="{{tab === 'table'}}" class="btn btn-plain" bindtap="goStats">得分助攻</button>
+  <button class="btn btn-ghost" open-type="share">分享</button>
+</view>

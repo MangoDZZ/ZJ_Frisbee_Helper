@@ -26,6 +26,9 @@ const divisions = db.collection('divisions')
 const tournaments = db.collection('tournaments')
 const matches = db.collection('matches')
 const signups = db.collection('signups')
+// 联赛：赛程挂 fixture，双方是持久队伍（见 hat-league）
+const leagueTeams = db.collection('leagueTeams')
+const leagueFixtures = db.collection('leagueFixtures')
 // 随机事件：randomEvents 是事件池（定义），randomDraws 是已触发的记录
 const randomEvents = db.collection('randomEvents')
 const randomDraws = db.collection('randomDraws')
@@ -36,6 +39,7 @@ const ensureEnvelope = common.ensureEnvelope
 const trimStr = common.trimStr
 const asInt = common.asInt
 const fetchAll = common.fetchAll
+const fetchByIds = common.fetchByIds
 const removeWhere = common.removeWhere
 
 const MAX_MVP = 2
@@ -118,7 +122,13 @@ async function loadDivisionByTournament (eventId, publishedOnly) {
  *   记分过程中比分本来就会反复持平，不允许的话自动暂存会一直失败，闪退就丢数据。
  *   比赛结束（finished）仍然不允许平局。
  */
-function validateMatch (d, division, allowDraw) {
+function validateMatch (d, division, allowDraw, opts) {
+  const o = opts || {}
+  // 联赛不设 MVP、不用个人弃赛：一人一队、出场也不均匀，个人荣誉没有比较意义。
+  // 服务端直接忽略这两项——旧前端就算传上来也不会落库。
+  if (o.noMvp) d = Object.assign({}, d, { mvpIds: [], forfeitIds: [] })
+  const minLineup = o.minLineupSize && o.minLineupSize > 0 ? o.minLineupSize : 1
+
   const teams = division.teams || []
 
   const a = asInt(d.teamAIndex)
@@ -151,6 +161,23 @@ function validateMatch (d, division, allowDraw) {
   if (pa.error) return pa
   const pb = pickParticipants(d.participantsB, b, '乙方')
   if (pb.error) return pb
+
+  if (minLineup > 1) {
+    if (pa.value.length < minLineup) {
+      return {
+        error: err('LINEUP_TOO_SMALL',
+          '甲方上场人数不能少于 ' + minLineup + ' 人（当前 ' + pa.value.length + ' 人）',
+          { side: 'A', count: pa.value.length, min: minLineup }),
+      }
+    }
+    if (pb.value.length < minLineup) {
+      return {
+        error: err('LINEUP_TOO_SMALL',
+          '乙方上场人数不能少于 ' + minLineup + ' 人（当前 ' + pb.value.length + ' 人）',
+          { side: 'B', count: pb.value.length, min: minLineup }),
+      }
+    }
+  }
 
   // ---- 比分与逐分明细 ----
   const rawPoints = Array.isArray(d.points) ? d.points : []
@@ -434,6 +461,215 @@ function decorateMatch (m, division, byId) {
   }
 }
 
+/**
+ * 一场比赛需要的"上下文"：双方是谁、名单从哪来、规则是什么。
+ *
+ * HAT 与联赛在这里分道，**下游一行不用改**：
+ *  - HAT：赛事 → 已发布的分队 → teams[i].memberIds
+ *  - 联赛：赛程 → 两支持久队伍 → 各自的报名名单
+ *
+ * 联赛的这支"虚拟分队"只活在这一次校验里，绝不落库：落库的话，以后没人能解释
+ * "联赛的分队记录是从哪来的"，而重新分队、发布这些动作对它毫无意义。
+ *
+ * @returns {{value:{evt,division,fixture,tour,rules,league,minLineupSize,noMvp}}|{error}}
+ */
+async function resolveMatchContext (d) {
+  const fixtureId = trimStr(d.fixtureId)
+
+  if (!fixtureId) {
+    const t = await store.loadTournament(db, d.tournamentId)
+    if (t.error) return t
+    const dv = await loadPublishedDivision(t.value.tournament._id)
+    if (dv.error) return dv
+    return {
+      value: {
+        tour: t.value.tournament,
+        evt: t.value.evt,
+        division: dv.value,
+        fixture: null,
+        rules: matchRules.normalizeRules(t.value.tournament.matchRules),
+        league: false,
+        minLineupSize: 1,
+        noMvp: false,
+      },
+    }
+  }
+
+  const res = await leagueFixtures.doc(fixtureId).get().catch(function () { return null })
+  if (!res || !res.data) return { error: err('NOT_FOUND', '这场比赛不存在或已被删除') }
+  const fixture = Object.assign({ _id: fixtureId }, res.data)
+
+  const e = await store.loadEvent(db, fixture.eventId)
+  if (e.error) return e
+  const evt = e.value
+  if (!eventConfig.isLeague(evt)) {
+    return { error: err('INVALID_INPUT', '这个活动不是联赛，不能按赛程记录比赛') }
+  }
+  if (fixture.status === 'cancelled') {
+    return { error: err('FIXTURE_CANCELLED', '这场比赛已取消') }
+  }
+  if (fixture.forfeitTeamId) {
+    return { error: err('FIXTURE_FORFEITED', '这场比赛已登记整队弃权，不能再录战绩') }
+  }
+
+  const cfg = eventConfig.normalizeLeagueConfig(evt.leagueConfig, eventConfig.typeOf(evt))
+  const teamRows = await fetchByIds(db, 'leagueTeams', [fixture.teamAId, fixture.teamBId])
+  const byId = {}
+  for (let i = 0; i < teamRows.length; i++) byId[teamRows[i]._id] = teamRows[i]
+  const teamA = byId[fixture.teamAId]
+  const teamB = byId[fixture.teamBId]
+  if (!teamA || !teamB) return { error: err('NOT_FOUND', '赛程里的队伍已被解散') }
+
+  const rosterRows = await fetchAll(function () {
+    return signups.where({
+      eventId: evt._id,
+      status: 'signed',
+      teamId: db.command.in([teamA._id, teamB._id]),
+    }).orderBy('createTime', 'asc')
+  }, { label: '联赛队伍名单' })
+  const rosterOf = {}
+  for (let i = 0; i < rosterRows.length; i++) {
+    const s = rosterRows[i]
+    if (!rosterOf[s.teamId]) rosterOf[s.teamId] = []
+    rosterOf[s.teamId].push(s._id)
+  }
+
+  return {
+    value: {
+      tour: null,
+      evt: evt,
+      fixture: fixture,
+      division: {
+        teams: [
+          { index: 0, name: teamA.name, memberIds: rosterOf[teamA._id] || [] },
+          { index: 1, name: teamB.name, memberIds: rosterOf[teamB._id] || [] },
+        ],
+      },
+      // 单场覆盖（ruleOverride）优先，其次是联赛级默认。都没有就用 match-rules 默认值
+      rules: matchRules.normalizeRules(fixture.ruleOverride || cfg.matchRules),
+      league: true,
+      minLineupSize: cfg.minLineupSize,
+      noMvp: true,
+    },
+  }
+}
+
+/**
+ * 联赛积分榜的数据：参赛队伍 + 赛程（赛程用来读整队弃权）。
+ *
+ * 参与者只需要队伍名和战绩，所以这里不碰任何人的报名信息——联赛没有水平，
+ * 也不该把名单发出去。
+ */
+async function loadLeagueBoardData (evt, isOrganizer) {
+  const teams = await fetchAll(function () {
+    return leagueTeams.where({ eventId: evt._id }).orderBy('createTime', 'asc')
+  }, { label: '联赛队伍' })
+  const accepted = teams.filter(function (t) {
+    return t.status === 'approved' || t.status === 'locked'
+  })
+  const fixtures = await fetchAll(function () {
+    return leagueFixtures.where({ eventId: evt._id })
+  }, { label: '联赛赛程' })
+
+  // 队伍都没建起来时给一句能解释得通的提示，而不是一张空表
+  if (accepted.length === 0 && !isOrganizer) {
+    return { error: err('NO_TEAMS', '还没有审核通过的队伍，暂时没有积分榜') }
+  }
+  return { value: { teams: accepted, fixtures: fixtures } }
+}
+
+function buildLeagueBoard (evt, data, rows, liveCount, isOrganizer) {
+  const cfg = eventConfig.normalizeLeagueConfig(evt.leagueConfig, eventConfig.typeOf(evt))
+  const raw = score.computeLeagueTable(data.teams, rows, data.fixtures, cfg)
+  const ranked = score.rankTeamRows(raw, rows, cfg)
+
+  return {
+    mode: 'league',
+    eventType: eventConfig.typeOf(evt),
+    isOrganizer: isOrganizer,
+    eventName: evt.name,
+    tournamentCount: 0,
+    matchCount: rows.length,
+    liveMatchCount: liveCount,
+    teamCount: data.teams.length,
+    teams: ranked.map(function (t) {
+      return {
+        teamId: t.teamId,
+        name: t.name,
+        rank: t.rank,
+        played: t.played,
+        won: t.won,
+        drawn: t.drawn,
+        lost: t.lost,
+        scoreFor: t.scoreFor,
+        scoreAgainst: t.scoreAgainst,
+        diff: t.diff,
+        forfeitCount: t.forfeitCount,
+        points: t.points,
+      }
+    }),
+    rules: {
+      win: cfg.pointsWin,
+      draw: cfg.pointsDraw,
+      loss: cfg.pointsLoss,
+      forfeitScore: cfg.forfeitScore,
+    },
+  }
+}
+
+/**
+ * 联赛的"比赛记录上下文"。HAT 从已发布的**分队**拿双方名单，联赛从**赛程**拿，
+ * 两者都只是"两支队的名字 + 可上场的人"，所以比赛页的后续流程完全一样。
+ */
+async function buildLeagueMatchContext (ctx) {
+  const evt = ctx.evt
+  const division = ctx.division
+  const fixture = ctx.fixture
+
+  const ids = (division.teams[0].memberIds || []).concat(division.teams[1].memberIds || [])
+  const byId = {}
+  if (ids.length > 0) {
+    const rows = await fetchByIds(db, 'signups', ids)
+    for (let i = 0; i < rows.length; i++) {
+      // 联赛不公开水平，这里也不返回：比赛页不需要它
+      byId[rows[i]._id] = { _id: rows[i]._id, name: rows[i].name, gender: rows[i].gender }
+    }
+  }
+
+  const existing = await matches.where({ fixtureId: fixture._id }).limit(1).get()
+  const rec = (existing.data && existing.data[0]) || null
+
+  return {
+    eventId: evt._id,
+    eventType: eventConfig.typeOf(evt),
+    canSeeLevel: false,
+    tournamentName: '第 ' + fixture.round + ' 轮',
+    fixture: {
+      _id: fixture._id,
+      round: fixture.round,
+      seq: fixture.seq,
+      scheduledAt: fixture.scheduledAt || 0,
+      venue: fixture.venue || '',
+      status: fixture.status || 'scheduled',
+    },
+    division: {
+      teams: division.teams.map(function (t) {
+        return {
+          index: t.index,
+          name: t.name,
+          members: t.memberIds.map(function (id) {
+            return byId[id] || { _id: id, name: '(已退出)', gender: 'U' }
+          }),
+        }
+      }),
+    },
+    rules: ctx.rules,
+    minLineupSize: ctx.minLineupSize,
+    // 与 listMatches 同形状，match-edit 的回填逻辑不用为联赛写第二套
+    list: rec ? [decorateMatch(rec, division, byId)] : [],
+  }
+}
+
 /** 录战绩的权限：组织者、管理员，以及活动的创建者。 */
 function requireManage (evt, r) {
   if (!roles.canManageEvent(r, evt)) {
@@ -495,25 +731,52 @@ async function teamLeaderboard (evt, allMatches, liveCount, isOrganizer) {
   }
 }
 
+/**
+ * 联赛：把比赛状态镜像到赛程上。
+ *
+ * 赛程页要能一眼看出"哪些打完了"，所以 fixture.status / matchId 是比赛记录的镜像。
+ * 写失败只记日志、不打断保存——比赛记录才是权威数据，赛程状态下次保存时会再同步。
+ */
+async function syncFixtureStatus (fixture, status, now, matchId) {
+  if (!fixture) return
+  const patch = {
+    status: status === 'live' ? 'live' : 'finished',
+    updateTime: now,
+  }
+  if (matchId) patch.matchId = matchId
+  if (status === 'finished') patch.finishedAt = now
+  await leagueFixtures.doc(fixture._id).update({ data: patch }).catch(function (e) {
+    console.error('[hat-match] 同步赛程状态失败 fixtureId=' + fixture._id, e)
+  })
+}
+
 const actions = {
   async saveMatch (d, r) {
-    const t = await store.loadTournament(db, d.tournamentId)
-    if (t.error) return t.error
-    const tour = t.value.tournament
-    const evt = t.value.evt
+    const ctx = await resolveMatchContext(d)
+    if (ctx.error) return ctx.error
+    const evt = ctx.value.evt
+    const division = ctx.value.division
+    const fixture = ctx.value.fixture
+    const tour = ctx.value.tour
 
     const forbidden = requireManage(evt, r)
     if (forbidden) return forbidden
 
-    const dv = await loadPublishedDivision(tour._id)
-    if (dv.error) return dv.error
-    const division = dv.value
-
     // 比赛状态：赛中就存成 live，结束时存 finished。老前端不传，按 finished 处理。
-    // 状态要先算出来，因为"能不能是平局"取决于它：比赛中允许平局，结束不允许。
     const status = matchStatus(d.status)
 
-    const v = validateMatch(d, division, status === 'live')
+    // 联赛的平局是正常结果（平局各得 1 分），所以 finished 也必须允许平局；
+    // HAT 只有"比赛中"允许，结束的比赛必须分出胜负。
+    const allowDraw = ctx.value.league || status === 'live'
+
+    // 联赛的双方由赛程固定（A 方 = 主队 / B 方），客户端不需要、也不应该传队伍序号。
+    // 这里补上默认值，让 validateMatch 对两种比赛的入参形状保持一致。
+    const body = fixture ? Object.assign({ teamAIndex: 0, teamBIndex: 1 }, d) : d
+
+    const v = validateMatch(body, division, allowDraw, {
+      minLineupSize: ctx.value.minLineupSize,
+      noMvp: ctx.value.noMvp,
+    })
     if (v.error) return v.error
 
     const matchId = trimStr(d.matchId)
@@ -524,7 +787,11 @@ const actions = {
     if (matchId) {
       existing = await matches.doc(matchId).get().catch(function () { return null })
       if (!existing || !existing.data) return err('NOT_FOUND', '比赛记录不存在')
-      if (existing.data.tournamentId !== tour._id) {
+      if (fixture) {
+        if (existing.data.fixtureId !== fixture._id) {
+          return err('FORBIDDEN', '该比赛记录不属于这场赛程')
+        }
+      } else if (existing.data.tournamentId !== tour._id) {
         return err('FORBIDDEN', '该比赛记录不属于这场赛事')
       }
     }
@@ -573,27 +840,50 @@ const actions = {
       await matches.doc(matchId).update({
         data: Object.assign({}, patch, { updateTime: now }),
       })
+      await syncFixtureStatus(fixture, status, now)
       return ok({ _id: matchId, updated: true, status: status, startedAt: startedAt })
     }
 
-    const count = await matches.where({ tournamentId: tour._id }).count()
+    if (fixture) {
+      // 一个赛程只能有一条比赛记录。重复录会变成两场比分，积分榜会重复计分。
+      const dup = await matches.where({ fixtureId: fixture._id }).limit(1).count()
+      if (dup.total > 0) {
+        return err('CONFLICT', '这场比赛已经录过战绩了，请刷新后重新打开')
+      }
+    }
+
+    const count = fixture
+      ? await matches.where({ eventId: evt._id }).count()
+      : await matches.where({ tournamentId: tour._id }).count()
     if (count.total >= MAX_MATCHES) {
-      return err('TOO_MANY', '一场赛事最多记录 ' + MAX_MATCHES + ' 场比赛')
+      return err('TOO_MANY', '最多记录 ' + MAX_MATCHES + ' 场比赛')
     }
 
     const res = await matches.add({
-      data: Object.assign({}, patch, {
-        tournamentId: tour._id,
-        // 冗余存一份 eventId，汇总积分榜要按活动一次查出所有比赛。
-        eventId: tour.eventId,
-        divisionId: division._id,
-        // 规则快照：组织者之后改了赛事规则，已经打完的比赛仍按当时的规则解释。
-        matchRules: matchRules.normalizeRules(tour.matchRules),
-        createTime: now,
-        updateTime: now,
-        createdBy: r.openid,
-      }),
+      data: Object.assign({}, patch, fixture
+        ? {
+          fixtureId: fixture._id,
+          leagueId: evt._id,
+          teamAId: fixture.teamAId,
+          teamBId: fixture.teamBId,
+          eventId: evt._id,
+          divisionId: '',
+          matchRules: ctx.value.rules,
+        }
+        : {
+          tournamentId: tour._id,
+          // 冗余存一份 eventId，汇总积分榜要按活动一次查出所有比赛。
+          eventId: tour.eventId,
+          divisionId: division._id,
+          // 规则快照：组织者之后改了赛事规则，已经打完的比赛仍按当时的规则解释。
+          matchRules: ctx.value.rules,
+        }, {
+          createTime: now,
+          updateTime: now,
+          createdBy: r.openid,
+        }),
     })
+    await syncFixtureStatus(fixture, status, now, res._id)
     return ok({ _id: res._id, updated: false, status: status, startedAt: startedAt })
   },
 
@@ -620,22 +910,60 @@ const actions = {
     return ok({ rules: v.value })
   },
 
+  /**
+   * 删除比赛记录。HAT 按 tournamentId 定位，联赛按 fixtureId 定位——
+   * 两者都要先确认这条记录真的属于调用者所说的那场比赛，否则删掉别人的战绩。
+   */
   async removeMatch (d, r) {
-    const t = await store.loadTournament(db, d.tournamentId)
-    if (t.error) return t.error
-    const forbidden = requireManage(t.value.evt, r)
-    if (forbidden) return forbidden
-
     const matchId = trimStr(d.matchId)
     if (!matchId) return err('INVALID_INPUT', '缺少比赛记录 id')
     const target = await matches.doc(matchId).get().catch(function () { return null })
     if (!target || !target.data) return err('NOT_FOUND', '比赛记录不存在')
-    if (target.data.tournamentId !== t.value.tournament._id) {
-      return err('FORBIDDEN', '该比赛记录不属于这场赛事')
+    const rec = Object.assign({ _id: matchId }, target.data)
+
+    const fixtureId = trimStr(d.fixtureId)
+    let fixture = null
+    if (fixtureId) {
+      const fxRes = await leagueFixtures.doc(fixtureId).get().catch(function () { return null })
+      if (!fxRes || !fxRes.data) return err('NOT_FOUND', '这场比赛不存在')
+      fixture = Object.assign({ _id: fixtureId }, fxRes.data)
+      const e = await store.loadEvent(db, fixture.eventId)
+      if (e.error) return e.error
+      const forbidden = requireManage(e.value, r)
+      if (forbidden) return forbidden
+      if (rec.fixtureId !== fixture._id) return err('FORBIDDEN', '该比赛记录不属于这场赛程')
+    } else {
+      const t = await store.loadTournament(db, d.tournamentId)
+      if (t.error) return t.error
+      const forbidden = requireManage(t.value.evt, r)
+      if (forbidden) return forbidden
+      if (rec.tournamentId !== t.value.tournament._id) {
+        return err('FORBIDDEN', '该比赛记录不属于这场赛事')
+      }
     }
 
     await matches.doc(matchId).remove()
+    // 赛程退回"未开始"，否则它会一直显示成打完了却点不进战绩
+    if (fixture) {
+      await leagueFixtures.doc(fixture._id).update({
+        data: { status: 'scheduled', matchId: '', finishedAt: 0, updateTime: Date.now() },
+      }).catch(function (e) {
+        console.error('[hat-match] 回退赛程状态失败 fixtureId=' + fixture._id, e)
+      })
+    }
     return ok({ removed: true })
+  },
+
+  /** 联赛比赛页的上下文：赛程 → 两队名单 + 规则 + 已有记录。 */
+  async getMatchContext (d, r) {
+    const ctx = await resolveMatchContext(d)
+    if (ctx.error) return ctx.error
+    if (!ctx.value.league) {
+      return err('INVALID_INPUT', '只有联赛赛程需要这个接口，个人赛请从赛事页进入')
+    }
+    const forbidden = requireManage(ctx.value.evt, r)
+    if (forbidden) return forbidden
+    return ok(await buildLeagueMatchContext(ctx.value))
   },
 
   /** 单场赛事的比赛列表。参与者需要该赛事已发布分队。 */
@@ -765,10 +1093,17 @@ const actions = {
     const noView = await store.requireEventView(db, evt, r)
     if (noView) return noView
 
-    // 参与者至少要有一场赛事已发布，才看得到积分榜。
-    const pub = await divisions.where({ eventId: evt._id, published: true }).limit(1).count()
-    if (pub.total === 0 && !isOrganizer) {
-      return err('DIVISION_NOT_PUBLISHED', '分队结果还没发布')
+    // 联赛没有"分队发布"这个概念，门槛是"赛程是否已生成/是否有比赛记录"。
+    // 参与者只要能看到比赛记录就应该能看到积分榜。
+    let leagueData = null
+    if (eventConfig.isLeague(evt)) {
+      leagueData = await loadLeagueBoardData(evt, isOrganizer)
+      if (leagueData.error) return leagueData.error
+    } else {
+      const pub = await divisions.where({ eventId: evt._id, published: true }).limit(1).count()
+      if (pub.total === 0 && !isOrganizer) {
+        return err('DIVISION_NOT_PUBLISHED', '分队结果还没发布')
+      }
     }
 
     const rows = await loadMatchesOfEvent(evt._id)
@@ -782,6 +1117,10 @@ const actions = {
 
     if (eventConfig.isClassic(evt)) {
       return ok(await teamLeaderboard(evt, rows, liveCount, isOrganizer))
+    }
+
+    if (leagueData) {
+      return ok(buildLeagueBoard(evt, leagueData.value, rows, liveCount, isOrganizer))
     }
 
     const su = await store.loadSignups(db, evt._id)

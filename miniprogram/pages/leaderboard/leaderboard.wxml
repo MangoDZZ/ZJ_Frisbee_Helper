@@ -5,14 +5,28 @@
   <block wx:elif="{{!failMessage}}">
     <view class="card">
       <view class="card-title">{{eventName}}</view>
-      <view wx:if="{{mode === 'team'}}" class="card-meta">
+      <view wx:if="{{mode === 'league'}}" class="card-meta">
+        {{teamCount}} 支队伍 · 已记录 {{matchCount}} 场比赛
+      </view>
+      <view wx:elif="{{mode === 'team'}}" class="card-meta">
         {{tournamentName}} · 已记录 {{matchCount}} 场比赛
       </view>
       <view wx:else class="card-meta">
         {{tournamentCount}} 场赛事 · 已记录 {{totals.matchCount}} 场比赛 ·
         {{totals.playedCount}}/{{totals.playerCount}} 人上过场
       </view>
-      <view wx:if="{{mode === 'team'}}" class="rule-block">
+
+      <view wx:if="{{mode === 'league'}}" class="rule-block">
+        <view class="rule-item">
+          <text class="rule-label">赛制</text>
+          <text>队伍积分制：并列时依次比相互战绩、净胜分、总得分</text>
+        </view>
+        <view wx:if="{{leagueRulesText}}" class="rule-item">
+          <text class="rule-label">计分</text>
+          <text>{{leagueRulesText}}</text>
+        </view>
+      </view>
+      <view wx:elif="{{mode === 'team'}}" class="rule-block">
         <view class="rule-item">
           <text class="rule-label">赛制</text>
           <text>经典 HAT：只分一次队，名次看队伍胜负</text>
@@ -29,13 +43,45 @@
         </view>
       </view>
       <view wx:if="{{liveMatchCount > 0}}" class="banner banner-warn gap">
-        有 {{liveMatchCount}} 场比赛还在进行中，{{mode === 'team' ? '胜负' : '得分'}}已经计入本榜，结束后数字才会定稿。
+        有 {{liveMatchCount}} 场比赛还在进行中，{{mode === 'personal' ? '得分' : '胜负'}}已经计入本榜，结束后数字才会定稿。
       </view>
       <view wx:if="{{mode === 'team'}}" class="field-hint">
         队伍按分队列出，方便到场后按序号找队。
       </view>
+      <view wx:elif="{{mode === 'league'}}" class="field-hint">
+        本榜按队伍汇总本赛季全部比赛；个人得分与助攻见「查看数据」。
+      </view>
       <view wx:else class="field-hint">本榜汇总了这个活动下全部赛事的积分。</view>
     </view>
+
+    <!-- 联赛：队伍积分榜 -->
+    <block wx:if="{{mode === 'league'}}">
+      <view wx:if="{{leagueTeams.length === 0}}" class="banner banner-info">
+        还没有审核通过的队伍，暂时没有积分榜。
+      </view>
+      <view wx:else class="card">
+        <view class="lb-head">
+          <text class="lb-rank">名次</text>
+          <text class="lb-name">队伍</text>
+          <text class="lg-num">胜</text>
+          <text class="lg-num">平</text>
+          <text class="lg-num">负</text>
+          <text class="lg-pts">积分</text>
+        </view>
+        <view wx:for="{{leagueTeams}}" wx:key="teamId" class="lb-row">
+          <text class="lb-rank {{item.rankClass}}">{{item.rank}}</text>
+          <view class="lb-name">
+            <text class="strong">{{item.name}}</text>
+            <text class="muted small">{{item.recordText}} · 净胜 {{item.diffText}}</text>
+            <text wx:if="{{item.forfeitText}}" class="muted small reset-text">{{item.forfeitText}}</text>
+          </view>
+          <text class="lg-num">{{item.won}}</text>
+          <text class="lg-num">{{item.drawn}}</text>
+          <text class="lg-num">{{item.lost}}</text>
+          <text class="lg-pts">{{item.points}}</text>
+        </view>
+      </view>
+    </block>
 
     <!-- 经典 HAT：队伍战绩 -->
     <block wx:if="{{mode === 'team'}}">
@@ -64,7 +110,7 @@
       </view>
     </block>
 
-    <block wx:else>
+    <block wx:elif="{{mode === 'personal'}}">
       <view wx:if="{{totals.matchCount === 0}}" class="banner banner-info">
         还没有比赛记录，积分都是 0。
       </view>

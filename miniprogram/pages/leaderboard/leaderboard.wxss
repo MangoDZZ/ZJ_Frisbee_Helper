@@ -91,6 +91,15 @@
   color: var(--theme);
 }
 
+/* 联赛积分榜：胜平负三列比个人榜多一列，数字列要窄一点 */
+.lg-num {
+  width: 56rpx;
+  flex: none;
+  text-align: center;
+  font-size: 26rpx;
+  color: #4b5563;
+}
+
 /* 累计弃赛归零：这是解释"为什么分没了"，得让人看见 */
 .reset-text { color: #b4322c; }
 

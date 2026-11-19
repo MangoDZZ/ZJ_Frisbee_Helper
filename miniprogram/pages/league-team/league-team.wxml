@@ -1,0 +1,146 @@
+<view class="page">
+  <view wx:if="{{failMessage}}" class="banner banner-error">{{failMessage}}</view>
+  <view wx:if="{{loading}}" class="empty">加载中…</view>
+
+  <block wx:elif="{{!failMessage && team}}">
+    <view class="card">
+      <view class="row-between">
+        <text class="card-title">{{team.name}}</text>
+        <text class="tag {{statusClass}}">{{statusText}}</text>
+      </view>
+      <view class="card-meta">
+        {{team.memberCount}} 人{{team.captainName ? ' · 队长 ' + team.captainName : ''}}
+      </view>
+      <view wx:if="{{team.departmentKeys.length > 0}}" class="card-meta">
+        院系：{{team.departmentKeys}}
+      </view>
+      <view wx:if="{{team.rejectReason}}" class="banner banner-error gap">
+        未通过原因：{{team.rejectReason}}
+      </view>
+      <view class="banner banner-info gap">
+        {{eventName}}
+      </view>
+
+      <view wx:if="{{isCaptain || isOrganizer}}" class="btn-bar gap">
+        <button class="btn btn-plain btn-sm" bindtap="rename">改队名</button>
+        <button class="btn btn-danger btn-sm" bindtap="disband">解散队伍</button>
+      </view>
+      <view wx:if="{{!isCaptain && !isOrganizer && inThisTeam}}" class="gap">
+        <button class="btn btn-plain" bindtap="leaveTeam">退出队伍</button>
+      </view>
+    </view>
+
+    <!-- 组织者审核队伍 -->
+    <view wx:if="{{isOrganizer && team.status === 'pending'}}" class="card">
+      <view class="card-title">队伍待审核</view>
+      <view class="field-hint">通过后这支队伍才会计入联赛；院系联赛还会检查一院一队。</view>
+      <view class="btn-bar gap">
+        <button class="btn btn-ghost btn-sm" bindtap="rejectTeam">不通过</button>
+        <button class="btn btn-sm" bindtap="approveTeam">通过审核</button>
+      </view>
+    </view>
+
+    <!-- 队长/组织者：待处理申请 -->
+    <view wx:if="{{(isCaptain || isOrganizer) && requests.length > 0}}" class="card">
+      <view class="card-title">入队申请（{{requests.length}}）</view>
+      <view wx:for="{{requests}}" wx:key="_id" class="req-row">
+        <view class="req-main">
+          <view class="row">
+            <text class="strong">{{item.name}}</text>
+            <text class="muted small">{{item.gender === 'F' ? '女' : '男'}}</text>
+          </view>
+          <view class="muted small">
+            <text wx:if="{{item.className}}">{{item.className}}</text>
+            <text wx:if="{{item.studentId}}"> · {{item.studentId}}</text>
+            <text wx:if="{{item.departmentKey}}"> · {{item.departmentKey}}</text>
+          </view>
+          <view wx:if="{{item.message}}" class="muted small">{{item.message}}</view>
+        </view>
+        <view class="req-ops">
+          <text class="link" data-id="{{item._id}}" bindtap="rejectRequest">拒绝</text>
+          <text class="link" data-id="{{item._id}}" bindtap="approveRequest">通过</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 队员名单 -->
+    <view class="card">
+      <view class="card-title">队员名单</view>
+      <view class="field-hint" wx:if="{{!canSeePrivate}}">
+        班级和学号只有队长与组织者可见。
+      </view>
+      <view wx:for="{{members}}" wx:key="_id" class="mem-row"
+            data-id="{{item._id}}" data-name="{{item.name}}" data-captain="{{item.isCaptain}}"
+            bindtap="memberOps">
+        <view class="mem-main">
+          <view class="row">
+            <text class="strong">{{item.name}}</text>
+            <text wx:if="{{item.isCaptain}}" class="tag tag-mine">队长</text>
+            <text class="muted small">{{item.gender === 'F' ? '女' : '男'}}</text>
+          </view>
+          <view wx:if="{{canSeePrivate}}" class="muted small">
+            <text wx:if="{{item.className}}">{{item.className}}</text>
+            <text wx:if="{{item.studentId}}"> · {{item.studentId}}</text>
+          </view>
+        </view>
+        <text wx:if="{{isCaptain || isOrganizer}}" class="link">管理</text>
+      </view>
+      <view wx:if="{{members.length === 0}}" class="muted small">还没有队员</view>
+    </view>
+
+    <!-- 申请入队 -->
+    <view wx:if="{{myRequest}}" class="card">
+      <view class="card-title">已提交申请</view>
+      <view class="field-hint">等队长通过后就能进队。想改主意可以取消。</view>
+      <button class="btn btn-plain gap" bindtap="cancelRequest">取消申请</button>
+    </view>
+
+    <view wx:elif="{{canJoin}}" class="card">
+      <view class="card-title">申请加入</view>
+      <view class="field">
+        <view class="field-label">姓名 / 昵称 <text class="req">*</text></view>
+        <input class="field-input" value="{{form.name}}" data-field="name"
+               bindinput="onInput" placeholder="真实姓名，用于核验身份" maxlength="20" />
+      </view>
+      <view class="field">
+        <view class="field-label">性别 <text class="req">*</text></view>
+        <view class="options">
+          <view class="option {{form.gender === 'M' ? 'option-on' : ''}}"
+                data-value="M" bindtap="pickGender">男</view>
+          <view class="option {{form.gender === 'F' ? 'option-on' : ''}}"
+                data-value="F" bindtap="pickGender">女</view>
+        </view>
+      </view>
+      <view class="field">
+        <view class="field-label">班级 <text class="req">*</text></view>
+        <input class="field-input" value="{{form.className}}" data-field="className"
+               bindinput="onInput" placeholder="例：计科 21-1" maxlength="30" />
+      </view>
+      <view class="field">
+        <view class="field-label">学号 <text class="req">*</text></view>
+        <input class="field-input" value="{{form.studentId}}" data-field="studentId"
+               bindinput="onInput" placeholder="用于核验院系归属" maxlength="30" />
+      </view>
+      <view wx:if="{{isDept}}" class="field">
+        <view class="field-label">所在院系 <text class="req">*</text></view>
+        <picker mode="selector" range="{{departmentOptions}}" value="{{deptIndex}}"
+                bindchange="pickDepartment">
+          <view class="picker-value {{form.departmentKey ? '' : 'placeholder'}}">
+            {{form.departmentKey || '选择院系'}}
+          </view>
+        </picker>
+        <view class="field-hint">只能在队伍所属的院系里选。</view>
+      </view>
+      <view class="field">
+        <view class="field-label">给队长的话</view>
+        <input class="field-input" value="{{form.message}}" data-field="message"
+               bindinput="onInput" placeholder="选填，例：我打副攻" maxlength="60" />
+      </view>
+      <button class="btn gap" bindtap="apply">提交申请</button>
+    </view>
+
+    <view wx:elif="{{joinBlock && !inThisTeam}}" class="banner banner-info">{{joinBlock}}</view>
+
+    <view class="footer-spacer"></view>
+  </block>
+</view>

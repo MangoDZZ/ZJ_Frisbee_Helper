@@ -1,0 +1,78 @@
+<view class="page">
+  <view wx:if="{{failMessage}}" class="banner banner-error">{{failMessage}}</view>
+  <view wx:if="{{loading}}" class="empty">加载中…</view>
+
+  <block wx:elif="{{!failMessage}}">
+    <view class="card">
+      <view class="card-title">{{eventName}}</view>
+      <view class="card-meta">手动添加的场次在重新生成赛程时会保留。</view>
+      <view wx:if="{{locked}}" class="banner banner-warn gap">
+        {{statusText}}{{scoreText ? '（' + scoreText + '）' : ''}}：这场比赛的双方已经锁定，不能再改对阵。
+      </view>
+    </view>
+
+    <view class="card">
+      <view class="field">
+        <view class="field-label">甲方 <text class="req">*</text></view>
+        <picker mode="selector" range="{{teamNames}}" value="{{teamAIndex < 0 ? 0 : teamAIndex}}"
+                disabled="{{locked}}" bindchange="pickTeamA">
+          <view class="picker-value {{teamAIndex >= 0 ? '' : 'placeholder'}}">
+            {{teamAIndex >= 0 ? teams[teamAIndex].name : '选择队伍'}}
+          </view>
+        </picker>
+      </view>
+      <view class="field">
+        <view class="field-label">乙方 <text class="req">*</text></view>
+        <picker mode="selector" range="{{teamNames}}" value="{{teamBIndex < 0 ? 0 : teamBIndex}}"
+                disabled="{{locked}}" bindchange="pickTeamB">
+          <view class="picker-value {{teamBIndex >= 0 ? '' : 'placeholder'}}">
+            {{teamBIndex >= 0 ? teams[teamBIndex].name : '选择队伍'}}
+          </view>
+        </picker>
+      </view>
+
+      <view wx:if="{{!isEdit}}" class="field">
+        <view class="field-label">轮次</view>
+        <input class="field-input" value="{{round}}" data-field="round"
+               bindinput="onInput" type="number" maxlength="2" />
+        <view class="field-hint">手动加赛一般排在最后一轮之后，填大一点的轮次即可。</view>
+      </view>
+
+      <view class="field">
+        <view class="row-between">
+          <view class="field-label">时间</view>
+          <text wx:if="{{date}}" class="muted small" bindtap="clearTime">清除</text>
+        </view>
+        <view class="field-row">
+          <picker class="field-half" mode="date" value="{{date}}" bindchange="pickDate">
+            <view class="picker-value {{date ? '' : 'placeholder'}}">{{date || '选填日期'}}</view>
+          </picker>
+          <picker class="field-half" mode="time" value="{{time}}" bindchange="pickTime">
+            <view class="picker-value {{time ? '' : 'placeholder'}}">{{time || '选填时间'}}</view>
+          </picker>
+        </view>
+      </view>
+
+      <view class="field">
+        <view class="field-label">场地</view>
+        <input class="field-input" value="{{venue}}" data-field="venue"
+               bindinput="onInput" placeholder="选填，例：东操场 2 号场" maxlength="40" />
+      </view>
+    </view>
+
+    <view wx:if="{{isEdit && !locked}}" class="card">
+      <view class="card-title">其他操作</view>
+      <view class="btn-bar gap">
+        <button class="btn btn-plain btn-sm" bindtap="forfeit">整队弃权</button>
+        <button class="btn btn-danger btn-sm" bindtap="remove">删除赛程</button>
+      </view>
+      <view wx:if="{{scoreText}}" class="field-hint">这场已录入 {{scoreText}}，删除前请先在比赛页删掉战绩。</view>
+    </view>
+
+    <view class="footer-spacer"></view>
+  </block>
+</view>
+
+<view wx:if="{{!loading && !failMessage && !locked}}" class="footer-bar">
+  <button class="btn" bindtap="submit" disabled="{{submitting}}">保存</button>
+</view>

@@ -1,0 +1,7 @@
+.field-row {
+  display: flex;
+  gap: 16rpx;
+}
+.field-half {
+  flex: 1;
+}

@@ -70,16 +70,20 @@
     </view>
 
     <view class="field-row">
-      <view class="field field-half">
+      <view wx:if="{{!isLeague}}" class="field field-half">
         <view class="field-label">队伍数 <text class="req">*</text></view>
         <input class="field-input" value="{{form.teamCount}}" data-field="teamCount"
                bindinput="onInput" type="number" maxlength="2" />
       </view>
-      <view class="field field-half">
+      <view class="field {{isLeague ? '' : 'field-half'}}">
         <view class="field-label">人数上限 <text class="req">*</text></view>
         <input class="field-input" value="{{form.capacity}}" data-field="capacity"
                bindinput="onInput" type="number" maxlength="3" />
       </view>
+    </view>
+    <view wx:if="{{isLeague}}" class="field-hint">
+      联赛的队伍数不在这里设：队伍由参赛者自行组建（院系联赛由院系组成），
+      上限在下面的「联赛设置」里。
     </view>
 
     <view class="field">
@@ -111,16 +115,94 @@
     </view>
   </view>
 
+  <!-- 联赛设置：只对两种联赛类型出现 -->
+  <view wx:if="{{isLeague}}" class="card">
+    <view class="card-title">联赛设置</view>
+    <view class="field-hint">
+      {{isDeptLeague
+        ? '院系联赛：每个院系最多一支队伍（小院系可以两院联合组队）。下面填本院系名单。'
+        : '俱乐部联赛：任何登录用户都能建队报名，由你审核通过后生效。'}}
+    </view>
+
+    <view class="field-row gap">
+      <view class="field field-half">
+        <view class="field-label">队伍数上限</view>
+        <input class="field-input" value="{{form.teamCap}}" data-field="teamCap"
+               bindinput="onInput" type="number" maxlength="2" />
+      </view>
+      <view class="field field-half">
+        <view class="field-label">大名单下限</view>
+        <input class="field-input" value="{{form.minRoster}}" data-field="minRoster"
+               bindinput="onInput" type="number" maxlength="2" />
+      </view>
+      <view class="field field-half">
+        <view class="field-label">大名单上限</view>
+        <input class="field-input" value="{{form.maxRoster}}" data-field="maxRoster"
+               bindinput="onInput" type="number" maxlength="2" />
+      </view>
+    </view>
+
+    <view class="field-row">
+      <view class="field field-half">
+        <view class="field-label">每场上场下限</view>
+        <input class="field-input" value="{{form.minLineupSize}}" data-field="minLineupSize"
+               bindinput="onInput" type="number" maxlength="2" />
+      </view>
+      <view class="field field-half">
+        <view class="field-label">弃权判分</view>
+        <input class="field-input" value="{{form.forfeitScore}}" data-field="forfeitScore"
+               bindinput="onInput" type="number" maxlength="2" />
+      </view>
+    </view>
+
+    <view class="field">
+      <view class="field-label">赛制</view>
+      <view class="options">
+        <view class="option {{form.format === 'single' ? 'option-on' : ''}}"
+              data-value="single" bindtap="pickFormat">单循环</view>
+        <view class="option {{form.format === 'double' ? 'option-on' : ''}}"
+              data-value="double" bindtap="pickFormat">双循环</view>
+      </view>
+    </view>
+
+    <view class="field-row">
+      <view class="field field-half">
+        <view class="field-label">胜 / 平 / 负</view>
+        <view class="field-row">
+          <input class="field-input" value="{{form.pointsWin}}" data-field="pointsWin"
+                 bindinput="onInput" type="number" maxlength="1" />
+          <input class="field-input" value="{{form.pointsDraw}}" data-field="pointsDraw"
+                 bindinput="onInput" type="number" maxlength="1" />
+          <input class="field-input" value="{{form.pointsLoss}}" data-field="pointsLoss"
+                 bindinput="onInput" type="number" maxlength="1" />
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{isDeptLeague}}" class="field">
+      <view class="field-label">院系名单 <text class="req">*</text></view>
+      <textarea class="field-input textarea" value="{{form.departments}}"
+                data-field="departments" bindinput="onInput"
+                placeholder="每行一个院系，例如：&#10;计算机系&#10;物理系"
+                maxlength="1000" />
+      <view class="field-hint">一行一个，最多 60 个。院系名会显示在队伍信息里。</view>
+    </view>
+  </view>
+
   <!-- 报名表字段：决定报名页长什么样，也决定哪些信息会被收上来 -->
   <view class="card">
     <view class="card-title">报名表字段</view>
-    <view class="field-hint">
+    <view wx:if="{{isLeague}}" class="banner banner-info">
+      联赛要核验身份：姓名、性别、班级、学号固定采集且必填，不能关闭。
+      水平只用于 HAT 的随机分队，联赛不采集。
+    </view>
+    <view wx:else class="field-hint">
       姓名、性别、水平是必填项：分队按性别和水平做均衡，少一项就只能纯随机。
       其余字段可以自己决定要不要采集、要不要必填。
     </view>
 
     <view class="cfg-row cfg-locked">
-      <text class="cfg-label">姓名 / 性别 / 水平</text>
+      <text class="cfg-label">{{isLeague ? '姓名 / 性别' : '姓名 / 性别 / 水平'}}</text>
       <text class="muted small">始终采集且必填</text>
     </view>
 
@@ -128,11 +210,12 @@
       <text class="cfg-label">{{item.label}}</text>
       <view class="cfg-toggles">
         <text class="cfg-cap">采集</text>
-        <switch class="cfg-switch" checked="{{item.enabled}}"
+        <switch class="cfg-switch" checked="{{item.locked ? true : item.enabled}}"
+                disabled="{{item.locked}}"
                 data-key="{{item.key}}" data-prop="enabled" bindchange="toggleField" />
         <text class="cfg-cap">必填</text>
-        <switch class="cfg-switch" checked="{{item.required}}"
-                disabled="{{!item.enabled}}"
+        <switch class="cfg-switch" checked="{{item.locked ? true : item.required}}"
+                disabled="{{item.locked || !item.enabled}}"
                 data-key="{{item.key}}" data-prop="required" bindchange="toggleField" />
       </view>
     </view>

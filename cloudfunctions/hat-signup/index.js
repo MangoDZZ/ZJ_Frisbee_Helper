@@ -35,6 +35,9 @@ const MIN_LEVEL = 1
 const MAX_LEVEL = 5
 const MAX_IMPORT_ROWS = 500
 
+/** 联赛不采集水平（needsLevel 为 false），signups 里仍要有这个字段，存中性值。 */
+const LEVEL_PLACEHOLDER = 3
+
 /**
  * 把异常压缩成一句能挂在提示后面的短原因。
  *
@@ -192,14 +195,19 @@ function validateSignup (d, evt) {
   const gender = d.gender === 'M' || d.gender === 'F' ? d.gender : null
   if (!gender) return { error: err('INVALID_INPUT', '请选择性别') }
 
-  const selfLevel = asInt(d.selfLevel)
+  // 水平只服务于"现场随机均衡分队"。联赛不分队，所以联赛活动不采集水平：
+  // 传了就记下，没传就存中性值——绝不让它变成一道必填题。
+  const needLevel = eventConfig.needsLevel(eventConfig.typeOf(evt))
+  let selfLevel = asInt(d.selfLevel)
   if (selfLevel === null || selfLevel < MIN_LEVEL || selfLevel > MAX_LEVEL) {
-    return { error: err('INVALID_INPUT', '请选择水平（1-5）') }
+    if (needLevel) return { error: err('INVALID_INPUT', '请选择水平（1-5）') }
+    selfLevel = LEVEL_PLACEHOLDER
   }
 
   // 可配置字段：不采集的一律存空串，采集的按是否必填/格式校验。
   // event-config 是与云环境无关的纯模块，只回 {code,message}，这里包成统一信封。
-  const extra = eventConfig.validateSignupValues(d, evt && evt.signupFields)
+  const fields = eventConfig.effectiveSignupFields(eventConfig.typeOf(evt), evt.signupFields)
+  const extra = eventConfig.validateSignupValues(d, fields)
   if (extra.error) {
     return { error: err(extra.error.code, extra.error.message) }
   }
@@ -232,6 +240,12 @@ const actions = {
     const e = await store.loadEvent(db, d.eventId)
     if (e.error) return e.error
     const evt = e.value
+
+    // 联赛的参赛单位是队伍，报名就是入队。走通用报名表会留下"报了名但没有队"的人，
+    // 而这样的人在赛程里没有任何位置。
+    if (eventConfig.isLeague(evt)) {
+      return err('LEAGUE_JOIN_TEAM', '这是联赛活动，请到队伍列表里选择一支队伍报名')
+    }
 
     if (evt.status !== 'open') {
       return err('SIGNUP_CLOSED', '报名已关闭')
@@ -307,6 +321,12 @@ const actions = {
     const e = await store.loadEvent(db, d.eventId)
     if (e.error) return e.error
     const evt = e.value
+
+    // 联赛退队要走队伍页：那里要判断"是不是队长""是不是已经上过场"，
+    // 就地删报名会让队伍名单和比赛记录对不上。
+    if (eventConfig.isLeague(evt)) {
+      return err('LEAGUE_LEAVE_TEAM', '这是联赛活动，请到队伍页退出队伍')
+    }
 
     const mine = await signups.where({
       eventId: evt._id, openid: r.openid, status: 'signed',
@@ -399,6 +419,9 @@ const actions = {
         remark: s.remark || '',
         isTest: s.isTest === true,
         isImported: s.isImported === true,
+        // 联赛用：这个人在哪支队、是不是队长。非联赛活动这两个字段是空值
+        teamId: s.teamId || '',
+        teamRole: s.teamRole || '',
         createTime: s.createTime,
       }
     })

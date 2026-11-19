@@ -1,0 +1,340 @@
+'use strict'
+
+const api = require('../../utils/api.js')
+const eventConfig = require('../../utils/event-config.js')
+const fmt = require('../../utils/format.js')
+const share = require('../../utils/share.js')
+
+/**
+ * 联赛主页：队伍 / 赛程 / 积分榜。
+ *
+ * 三块数据来自两个云函数（hat-league 管队伍与赛程，hat-match 管积分榜），
+ * 所以用 Promise.all 并行取。积分榜允许失败——队伍还没建齐时它本来就没内容，
+ * 不该让整页变成错误状态。
+ */
+
+const TEAM_STATUS_TEXT = {
+  pending: '待审核',
+  approved: '已通过',
+  locked: '已锁定',
+  rejected: '未通过',
+  withdrawn: '已退出',
+}
+const TEAM_STATUS_CLASS = {
+  pending: 'tag-draft',
+  approved: 'tag-open',
+  locked: 'tag-divided',
+  rejected: 'tag-full',
+  withdrawn: 'tag-closed',
+}
+const FIXTURE_STATUS_TEXT = {
+  scheduled: '未开始',
+  live: '进行中',
+  finished: '已结束',
+  postponed: '延期',
+  cancelled: '已取消',
+}
+
+Page({
+  data: {
+    eventId: '',
+    tab: 'teams',
+    loading: true,
+    failMessage: '',
+    eventName: '',
+    eventType: 'league-club',
+    isOrganizer: false,
+    isDept: false,
+    config: null,
+    configText: '',
+    boardLabel: '积分榜',
+
+    teams: [],
+    teamCount: 0,
+    myTeamId: '',
+    canCreateTeam: false,
+    signupOpen: false,
+    lockedTeamCount: 0,
+    canGenerate: false,
+
+    rounds: [],
+    fixtureCount: 0,
+    totalRounds: 0,
+
+    table: [],
+    matchCount: 0,
+    liveMatchCount: 0,
+    tableRulesText: '',
+    tableFailText: '',
+  },
+
+  onLoad: function (q) {
+    this.setData({ eventId: q.eventId || '' })
+  },
+
+  onShow: function () {
+    if (this.data.eventId) this.load()
+  },
+
+  onPullDownRefresh: function () {
+    this.load().then(function () { wx.stopPullDownRefresh() })
+  },
+
+  onShareAppMessage: function () {
+    return share.withImage({
+      title: (this.data.eventName || '飞盘联赛'),
+      path: '/pages/league/league?eventId=' + this.data.eventId,
+    })
+  },
+
+  load: function () {
+    const that = this
+    const eventId = this.data.eventId
+    this.setData({ loading: true, failMessage: '' })
+
+    return Promise.all([
+      api.league('listLeagueTeams', { eventId: eventId }, { loading: false, toastError: false }),
+      api.league('listFixtures', { eventId: eventId }, { loading: false, toastError: false }),
+      api.match('leaderboard', { eventId: eventId }, { loading: false, toastError: false })
+        .catch(function (e) { return { __error: e.message } }),
+    ]).then(function (r) {
+      const t = r[0]
+      const f = r[1]
+      const b = r[2]
+
+      wx.setNavigationBarTitle({ title: t.eventName || '联赛' })
+      const cfg = t.config || {}
+      const tableFail = b && b.__error ? b.__error : ''
+
+      that.setData({
+        loading: false,
+        eventName: t.eventName,
+        eventType: t.eventType,
+        isOrganizer: !!t.isOrganizer,
+        isDept: t.eventType === eventConfig.TYPE_LEAGUE_DEPT,
+        config: cfg,
+        boardLabel: eventConfig.boardLabel(t.eventType),
+        configText: configTextOf(cfg),
+        teams: (t.list || []).map(function (x) {
+          return Object.assign({}, x, {
+            statusText: TEAM_STATUS_TEXT[x.status] || x.status,
+            statusClass: TEAM_STATUS_CLASS[x.status] || 'tag-closed',
+          })
+        }),
+        teamCount: t.teamCount || 0,
+        myTeamId: t.myTeamId || '',
+        canCreateTeam: !!t.canCreateTeam,
+        signupOpen: !!t.signupOpen,
+        lockedTeamCount: (f && f.lockedTeamCount) || 0,
+        canGenerate: !!t.isOrganizer && (t.teamCount || 0) >= 2 && !(f && f.hasFixtures),
+
+        rounds: groupByRound(f && f.list),
+        fixtureCount: (f && f.list ? f.list.length : 0),
+        totalRounds: maxRound(f && f.list),
+
+        tableFailText: tableFail,
+        table: b && b.teams ? b.teams.map(decorateTableRow) : [],
+        matchCount: b && b.matchCount ? b.matchCount : 0,
+        liveMatchCount: b && b.liveMatchCount ? b.liveMatchCount : 0,
+        tableRulesText: b && b.rules
+          ? '胜 ' + b.rules.win + ' 分 · 平 ' + b.rules.draw + ' 分 · 负 ' +
+            b.rules.loss + ' 分 · 弃权判 0:' + b.rules.forfeitScore
+          : '',
+      })
+    }).catch(function (e) {
+      that.setData({ loading: false, failMessage: e.message })
+    })
+  },
+
+  switchTab: function (e) {
+    this.setData({ tab: e.currentTarget.dataset.tab })
+  },
+
+  openTeam: function (e) {
+    wx.navigateTo({
+      url: '/pages/league-team/league-team?teamId=' + e.currentTarget.dataset.id,
+    })
+  },
+
+  createTeam: function () {
+    wx.navigateTo({
+      url: '/pages/league-team-edit/league-team-edit?eventId=' + this.data.eventId,
+    })
+  },
+
+  addFixture: function () {
+    wx.navigateTo({
+      url: '/pages/league-fixture/league-fixture?eventId=' + this.data.eventId,
+    })
+  },
+
+  openFixture: function (e) {
+    const id = e.currentTarget.dataset.id
+    const status = e.currentTarget.dataset.status
+    if (status === 'cancelled') {
+      wx.showToast({ title: '这场比赛已取消', icon: 'none' })
+      return
+    }
+    if (!this.data.isOrganizer) {
+      wx.showToast({ title: '只有组织者可以录战绩', icon: 'none' })
+      return
+    }
+    wx.navigateTo({ url: '/pages/match-edit/match-edit?fixtureId=' + id })
+  },
+
+  editFixture: function (e) {
+    wx.navigateTo({
+      url: '/pages/league-fixture/league-fixture?eventId=' + this.data.eventId +
+        '&fixtureId=' + e.currentTarget.dataset.id,
+    })
+  },
+
+  approveTeam: function (e) {
+    const that = this
+    const id = e.currentTarget.dataset.id
+    api.league('approveLeagueTeam', { teamId: id }, { loading: '审核中' })
+      .then(function () {
+        wx.showToast({ title: '已通过', icon: 'success' })
+        return that.load()
+      })
+      .catch(function () {})
+  },
+
+  rejectTeam: function (e) {
+    const that = this
+    const id = e.currentTarget.dataset.id
+    wx.showModal({
+      title: '不通过这支队伍',
+      editable: true,
+      placeholderText: '原因（选填，队长能看到）',
+      success: function (r) {
+        if (!r.confirm) return
+        api.league('rejectLeagueTeam', { teamId: id, reason: r.content || '' },
+          { loading: '处理中' })
+          .then(function () {
+            wx.showToast({ title: '已处理', icon: 'success' })
+            return that.load()
+          })
+          .catch(function () {})
+      },
+    })
+  },
+
+  lockTeams: function () {
+    const that = this
+    wx.showModal({
+      title: '锁定报名',
+      content: '锁定后队伍不能再增减队员，之后就可以生成赛程了。确定锁定吗？',
+      success: function (r) {
+        if (!r.confirm) return
+        api.league('lockLeagueTeams', { eventId: that.data.eventId }, { loading: '锁定中' })
+          .then(function (d) {
+            wx.showToast({ title: '已锁定 ' + d.locked + ' 支', icon: 'success' })
+            return that.load()
+          })
+          .catch(function () {})
+      },
+    })
+  },
+
+  generate: function () {
+    const that = this
+    const cfg = this.data.config || {}
+    wx.showModal({
+      title: '生成赛程',
+      content: '按' + (cfg.format === 'double' ? '双循环' : '单循环') + '为 ' +
+        this.data.teamCount + ' 支队伍排赛程。已手动添加的场次会保留。',
+      success: function (r) {
+        if (!r.confirm) return
+        api.league('generateFixtures', { eventId: that.data.eventId }, { loading: '生成中' })
+          .then(function (d) {
+            wx.showToast({ title: '已生成 ' + d.created + ' 场', icon: 'success' })
+            that.setData({ tab: 'schedule' })
+            return that.load()
+          })
+          .catch(function () {})
+      },
+    })
+  },
+
+  forfeit: function (e) {
+    const that = this
+    const d = e.currentTarget.dataset
+    wx.showActionSheet({
+      itemList: [d.an + ' 弃权', d.bn + ' 弃权'],
+      success: function (r) {
+        const teamId = r.tapIndex === 0 ? d.a : d.b
+        api.league('forfeitFixture', { fixtureId: d.id, forfeitTeamId: teamId },
+          { loading: '登记中' })
+          .then(function () {
+            wx.showToast({ title: '已登记弃权', icon: 'success' })
+            return that.load()
+          })
+          .catch(function () {})
+      },
+    })
+  },
+
+  goStats: function () {
+    wx.navigateTo({ url: '/pages/stats/stats?eventId=' + this.data.eventId })
+  },
+
+  goManage: function () {
+    wx.navigateTo({ url: '/pages/manage/manage?eventId=' + this.data.eventId })
+  },
+
+  goEdit: function () {
+    wx.navigateTo({ url: '/pages/event-edit/event-edit?eventId=' + this.data.eventId })
+  },
+})
+
+function configTextOf (cfg) {
+  if (!cfg || !cfg.teamCap) return ''
+  return '最多 ' + cfg.teamCap + ' 支 · 大名单 ' + cfg.minRoster + '-' + cfg.maxRoster +
+    ' 人 · ' + (cfg.format === 'double' ? '双循环' : '单循环')
+}
+
+function groupByRound (list) {
+  const rows = list || []
+  const byRound = {}
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    if (!byRound[r.round]) byRound[r.round] = []
+    byRound[r.round].push(decorateFixture(r))
+  }
+  return Object.keys(byRound).sort(function (a, b) { return Number(a) - Number(b) })
+    .map(function (k) {
+      return { round: Number(k), list: byRound[k] }
+    })
+}
+
+function maxRound (list) {
+  const rows = list || []
+  let max = 0
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].round > max) max = rows[i].round
+  }
+  return max
+}
+
+function decorateFixture (f) {
+  const hasScore = f.scoreA !== null && f.scoreA !== undefined
+  return Object.assign({}, f, {
+    statusText: FIXTURE_STATUS_TEXT[f.status] || f.status,
+    statusClass: f.status === 'finished' ? 'tag-divided'
+      : f.status === 'live' ? 'tag-live'
+        : f.status === 'cancelled' ? 'tag-closed' : 'tag-open',
+    scoreText: hasScore ? (f.scoreA + ' : ' + f.scoreB) : '未开赛',
+    timeText: f.scheduledAt ? fmt.formatFullDateTime(f.scheduledAt) : '',
+    forfeitText: f.forfeitTeamId ? (f.forfeitTeamName + ' 弃权') : '',
+  })
+}
+
+function decorateTableRow (t) {
+  return Object.assign({}, t, {
+    diffText: (t.diff > 0 ? '+' : '') + t.diff,
+    recordText: t.played + ' 场 ' + t.won + ' 胜 ' + t.drawn + ' 平 ' + t.lost + ' 负',
+    forfeitText: t.forfeitCount > 0 ? '弃权 ' + t.forfeitCount + ' 场' : '',
+    rankClass: t.rank <= 3 && t.played > 0 ? 'rank-top rank-' + t.rank : '',
+  })
+}

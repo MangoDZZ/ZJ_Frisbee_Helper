@@ -1,0 +1,34 @@
+/* 入队申请行 */
+.req-row {
+  display: flex;
+  align-items: center;
+  padding: 16rpx 0;
+  border-bottom: 2rpx solid #f4f5f7;
+}
+.req-row:last-of-type { border-bottom: none; }
+.req-main { flex: 1; min-width: 0; }
+.req-ops {
+  flex: none;
+  display: flex;
+  gap: 24rpx;
+}
+.link {
+  font-size: 24rpx;
+  color: var(--theme);
+}
+
+/* 队员行 */
+.mem-row {
+  display: flex;
+  align-items: center;
+  padding: 16rpx 0;
+  border-bottom: 2rpx solid #f4f5f7;
+}
+.mem-row:last-child { border-bottom: none; }
+.mem-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4rpx;
+}

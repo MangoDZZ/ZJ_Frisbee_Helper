@@ -154,6 +154,7 @@ const FN = {
   event: 'hat-event',
   signup: 'hat-signup',
   team: 'hat-team',
+  league: 'hat-league',
   match: 'hat-match',
   admin: 'hat-admin',
 }

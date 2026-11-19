@@ -18,7 +18,7 @@
       </view>
       <view class="info-line">
         <text class="info-key">报名</text>
-        <text>{{event.signupCount}} / {{event.capacity}} 人，分 {{event.teamCount}} 队</text>
+        <text>{{event.signupCount}} / {{event.capacity}} 人{{isLeague ? '' : '，分 ' + event.teamCount + ' 队'}}</text>
       </view>
       <view wx:if="{{deadlineText}}" class="info-line">
         <text class="info-key">截止</text><text>{{deadlineText}}</text>
@@ -30,21 +30,37 @@
     <view wx:if="{{mySignup}}" class="card">
       <view class="card-title">我的报名</view>
       <view class="card-meta">
-        {{mySignup.name}} · {{myGenderText}} · {{myLevelText}}
+        {{mySignup.name}} · {{myGenderText}}{{isLeague ? '' : ' · ' + myLevelText}}
       </view>
       <view wx:if="{{mySignup.phone}}" class="card-meta">{{mySignup.phone}}</view>
       <view wx:if="{{mySignup.remark}}" class="card-meta">备注：{{mySignup.remark}}</view>
       <view class="btn-bar gap">
-        <button wx:if="{{canSignup}}" class="btn btn-plain btn-sm" bindtap="goSignup">修改信息</button>
+        <button wx:if="{{canSignup && !isLeague}}" class="btn btn-plain btn-sm" bindtap="goSignup">修改信息</button>
         <button class="btn btn-ghost btn-sm" bindtap="goMyStats">我的数据</button>
-        <!-- 能不能取消由云函数判定（已被某场赛事检录的话会提示联系组织者） -->
-        <button class="btn btn-danger btn-sm" bindtap="cancelSignup">取消报名</button>
+        <!-- 联赛退队要判断队长身份和是否上过场，所以统一走队伍页 -->
+        <button wx:if="{{!isLeague}}" class="btn btn-danger btn-sm" bindtap="cancelSignup">取消报名</button>
+        <button wx:else class="btn btn-plain btn-sm" bindtap="goLeague">我的队伍</button>
+      </view>
+    </view>
+
+    <!-- 联赛：入口只有一个，进去之后分队伍 / 赛程 / 积分榜 -->
+    <view wx:if="{{isLeague}}" class="card" bindtap="goLeague">
+      <view class="row-between">
+        <text class="card-title">联赛</text>
+        <text class="muted small">进入 ›</text>
+      </view>
+      <view class="card-meta">
+        {{leagueTeamCount}} 支队伍 · {{leagueFixtureCount}} 场比赛
+      </view>
+      <view class="field-hint">
+        参赛单位是队伍：可以自己建队，也可以申请加入别人的队。
+        名次按队伍积分排，个人数据看得分助攻榜。
       </view>
     </view>
 
     <!-- 比赛记录：原来要点「赛事 → 某场 → 比赛记录」三层才看得到，
          这里直接给出入口和最近两场比分 -->
-    <view class="card" bindtap="goMatches">
+    <view wx:if="{{!isLeague}}" class="card" bindtap="goMatches">
       <view class="row-between">
         <text class="card-title">比赛记录</text>
         <text class="muted small">
@@ -62,8 +78,8 @@
       <view wx:else class="field-hint">还没有比赛记录</view>
     </view>
 
-    <!-- 赛事：一个活动里可以开多场，各自分队 -->
-    <view wx:if="{{tournaments.length > 0}}" class="card" bindtap="goTournaments">
+    <!-- 赛事：一个活动里可以开多场，各自分队（联赛没有这个概念） -->
+    <view wx:if="{{!isLeague && tournaments.length > 0}}" class="card" bindtap="goTournaments">
       <view class="row-between">
         <text class="card-title">赛事（{{tournaments.length}} 场）</text>
         <text class="muted small">查看全部 ›</text>
@@ -77,7 +93,12 @@
     </view>
 
     <view class="card">
-      <view class="btn-bar gap">
+      <view wx:if="{{isLeague}}" class="btn-bar gap">
+        <button class="btn btn-ghost btn-sm" bindtap="goLeague">队伍与赛程</button>
+        <button class="btn btn-plain btn-sm" bindtap="goLeaderboard">{{boardLabel}}</button>
+        <button class="btn btn-plain btn-sm" bindtap="goStats">查看数据</button>
+      </view>
+      <view wx:else class="btn-bar gap">
         <button class="btn btn-ghost btn-sm" bindtap="goTournaments">
           {{tournaments.length > 0 ? '赛事' : '暂无赛事'}}
         </button>
@@ -98,7 +119,8 @@
 
 <view wx:if="{{event}}" class="footer-bar">
   <button wx:if="{{canManage}}" class="btn btn-plain" bindtap="goManage">管理台</button>
-  <button wx:if="{{!mySignup && canSignup}}" class="btn" bindtap="goSignup">我要报名</button>
+  <button wx:if="{{isLeague}}" class="btn" bindtap="goLeague">进入联赛</button>
+  <button wx:elif="{{!mySignup && canSignup}}" class="btn" bindtap="goSignup">我要报名</button>
   <button wx:elif="{{!mySignup && !canSignup}}" class="btn" disabled>{{blockText || '不可报名'}}</button>
   <button wx:elif="{{mySignup && !canManage}}" class="btn" disabled>已报名</button>
 </view>

@@ -54,17 +54,51 @@ function makeShareToken () {
 }
 
 /** 校验活动表单。create 和 update 共用，避免两边规则漂移。 */
-function validateForm (d) {
+function validateForm (d, type) {
   const name = trimStr(d.name)
   if (!name) return { error: err('INVALID_INPUT', '请填写活动名称') }
   if (name.length > 40) return { error: err('INVALID_INPUT', '活动名称不要超过 40 个字') }
 
-  const teamCount = asInt(d.teamCount)
-  if (teamCount === null || teamCount < 2 || teamCount > MAX_TEAM_COUNT) {
-    return { error: err('INVALID_INPUT', '队伍数需要是 2 到 ' + MAX_TEAM_COUNT + ' 之间的整数') }
+  const league = eventConfig.isLeagueType(type)
+
+  // 联赛的队伍数是动态的，真正有意义的是 leagueConfig.teamCap。这里的 teamCount
+  // 只是为了让所有旧代码（报名页、容量校验、列表页）读到一个合法的数字，
+  // 统一取"队伍数上限"——它本来就是组织者对规模的心理预期。
+  let leagueConfig = null
+  let teamCount = null
+  if (league) {
+    if (d.leagueConfig !== undefined) {
+      const lc = eventConfig.validateLeagueConfig(d.leagueConfig, type)
+      if (lc.error) return { error: err(lc.error.code, lc.error.message) }
+      leagueConfig = lc.value
+      // 联赛级默认比赛规则：传了才校验并保存，没传就用 match-rules 的默认值。
+      // 存在联赛级而不是每场填一遍，是因为同一届比赛每场规则通常完全一样。
+      if (d.matchRules !== undefined && d.matchRules !== null) {
+        const mr = matchRules.validateRules(d.matchRules)
+        if (mr.error) return { error: err(mr.error.code, mr.error.message, mr.error.detail) }
+        leagueConfig.matchRules = mr.value
+      } else {
+        leagueConfig.matchRules = null
+      }
+    }
+    teamCount = leagueConfig ? leagueConfig.teamCap : asInt(d.teamCount)
+    if (teamCount === null || teamCount < 2 || teamCount > MAX_TEAM_COUNT) {
+      // 不传 leagueConfig 的更新请求（旧前端）也要能过：具体值由 update 用活动原值补
+      teamCount = 2
+    }
+  } else {
+    teamCount = asInt(d.teamCount)
+    if (teamCount === null || teamCount < 2 || teamCount > MAX_TEAM_COUNT) {
+      return { error: err('INVALID_INPUT', '队伍数需要是 2 到 ' + MAX_TEAM_COUNT + ' 之间的整数') }
+    }
   }
 
-  const capacity = asInt(d.capacity)
+  let capacity = asInt(d.capacity)
+  if (league && (capacity === null || d.capacity === undefined || d.capacity === '')) {
+    // 联赛人数上限的合理默认：队伍上限 × 大名单上限
+    const cfg = leagueConfig || eventConfig.DEFAULT_LEAGUE_CONFIG
+    capacity = Math.min(MAX_CAPACITY, cfg.teamCap * cfg.maxRoster)
+  }
   if (capacity === null || capacity < teamCount || capacity > MAX_CAPACITY) {
     return {
       error: err('INVALID_INPUT',
@@ -98,11 +132,14 @@ function validateForm (d) {
       signupDeadline: signupDeadline,
       // 报名表要采集哪些字段、哪些必填。老活动没有这个字段，normalize 会给出默认值，
       // 而默认值就等于原来硬编码的行为（手机号选填，其余不采集）。
-      signupFields: eventConfig.normalizeSignupFields(d.signupFields),
+      // 联赛要核验身份，班级和学号由 effectiveSignupFields 强制必填。
+      signupFields: eventConfig.effectiveSignupFields(type, d.signupFields),
       visibility: d.visibility === eventConfig.VISIBILITY_GROUP
         ? eventConfig.VISIBILITY_GROUP
         : eventConfig.VISIBILITY_PUBLIC,
     },
+    // 只有联赛且有该字段时才有值：没有就由 create/update 各自决定"用默认"还是"保留原值"
+    leagueConfig: leagueConfig,
   }
 }
 
@@ -146,12 +183,16 @@ const actions = {
       return err('INVALID_INPUT', '未知的活动类型：' + type)
     }
 
-    const v = validateForm(d)
+    const v = validateForm(d, type)
     if (v.error) return v.error
 
     const now = Date.now()
     const doc = Object.assign({}, v.value, {
       type: type,
+      // 联赛配置：create 时没传就用默认值，保证文档结构完整（读的时候不用到处判空）
+      leagueConfig: eventConfig.isLeagueType(type)
+        ? (v.leagueConfig || eventConfig.normalizeLeagueConfig(null, type))
+        : null,
       ownerOpenid: r.openid,
       status: 'open',
       signupCount: 0,
@@ -174,7 +215,8 @@ const actions = {
     const forbidden = requireManage(evt, r)
     if (forbidden) return forbidden
 
-    const v = validateForm(d)
+    const type = eventConfig.typeOf(evt)
+    const v = validateForm(d, type)
     if (v.error) return v.error
 
     if (v.value.capacity < evt.signupCount) {
@@ -195,6 +237,19 @@ const actions = {
     // 那就保持原值——否则组织者只是改个名字，精心配好的报名表就被重置成默认了。
     if (d.signupFields === undefined) patch.signupFields = evt.signupFields
     if (d.visibility === undefined) patch.visibility = eventConfig.visibilityOf(evt)
+    if (eventConfig.isLeagueType(type)) {
+      if (v.leagueConfig) {
+        patch.leagueConfig = v.leagueConfig
+        // 联赛的 teamCount 是 teamCap 的镜像，改配置时要一起更新
+        patch.teamCount = v.leagueConfig.teamCap
+      } else {
+        // 旧前端/没带配置：保留原样，别把组织者配好的联赛参数冲成默认值
+        patch.leagueConfig = evt.leagueConfig
+        patch.teamCount = evt.teamCount
+      }
+    } else {
+      patch.leagueConfig = null
+    }
     // 老活动没有 shareToken，第一次被改成"群内可见"时补一个。
     if (!trimStr(evt.shareToken)) patch.shareToken = makeShareToken()
     await events.doc(evt._id).update({ data: patch })
@@ -280,7 +335,8 @@ const actions = {
       noteVisitor(evt._id, r.openid, evt)
     }
 
-    const fields = eventConfig.normalizeSignupFields(evt.signupFields)
+    const fields = eventConfig.effectiveSignupFields(eventConfig.typeOf(evt), evt.signupFields)
+    const isLeague = eventConfig.isLeague(evt)
     return ok({
       event: {
         _id: evt._id,
@@ -298,6 +354,10 @@ const actions = {
         type: eventConfig.typeOf(evt),
         typeLabel: eventConfig.typeLabel(evt),
         groupOnly: eventConfig.visibilityOf(evt) === eventConfig.VISIBILITY_GROUP,
+        // 联赛配置给组队页、赛程页用；非联赛一定是 null
+        leagueConfig: isLeague
+          ? eventConfig.normalizeLeagueConfig(evt.leagueConfig, eventConfig.typeOf(evt))
+          : null,
         // 报名表的字段配置要给报名页用；它不是秘密，公开活动的报名表本来就人人可见
         signupFields: fields,
         createTime: evt.createTime,

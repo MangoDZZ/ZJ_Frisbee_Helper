@@ -83,9 +83,37 @@ async function loadSignups (db, eventId) {
   return { list: list, byId: byId }
 }
 
+/**
+ * 原子占名额。count 可以是 1（个人报名）也可以是一批（导入名单）。
+ *
+ * 用一条 update 同时完成"检查够不够"和"扣减"，中间没有读写空档——先查后写
+ * 在并发下必然超卖。返回 false 表示条件没命中，也就是名额不够。
+ */
+async function claimSeats (db, eventId, count) {
+  const _ = db.command
+  const n = count > 0 ? count : 1
+  const res = await db.collection(events).where({
+    _id: eventId, remaining: _.gte(n),
+  }).update({
+    data: { remaining: _.inc(-n), signupCount: _.inc(n) },
+  })
+  return !!(res && res.stats && res.stats.updated === 1)
+}
+
+/** 归还名额。占位后的补偿、退队、删除报名都用它，必须与 claimSeats 成对出现。 */
+async function releaseSeats (db, eventId, count) {
+  const _ = db.command
+  const n = count > 0 ? count : 1
+  await db.collection(events).doc(eventId).update({
+    data: { remaining: _.inc(n), signupCount: _.inc(-n) },
+  })
+}
+
 module.exports = {
   loadEvent: loadEvent,
   loadTournament: loadTournament,
   loadSignups: loadSignups,
   requireEventView: requireEventView,
+  claimSeats: claimSeats,
+  releaseSeats: releaseSeats,
 }

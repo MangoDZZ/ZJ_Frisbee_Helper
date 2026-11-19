@@ -28,6 +28,7 @@ const mock = mockSdk.__mock
 const hatEvent = require('../cloudfunctions/hat-event/index.js').main
 const hatSignup = require('../cloudfunctions/hat-signup/index.js').main
 const hatTeam = require('../cloudfunctions/hat-team/index.js').main
+const hatLeague = require('../cloudfunctions/hat-league/index.js').main
 const hatMatch = require('../cloudfunctions/hat-match/index.js').main
 const hatAdmin = require('../cloudfunctions/hat-admin/index.js').main
 
@@ -3223,6 +3224,420 @@ add('端到端：用测试数据完成一次分队', async function () {
     tournamentId: t._id,
     teams: res.teams.map(function (x) { return { name: x.name, memberIds: x.memberIds } }),
   }), '测试数据的分队结果应能通过云端校验')
+})
+
+// ================================================================ 联赛（v1.2.0）
+
+function leagueForm (over) {
+  return eventForm(Object.assign({
+    type: 'league-club',
+    capacity: 40,
+    leagueConfig: {
+      teamCap: 8, minRoster: 1, maxRoster: 6, minLineupSize: 1, format: 'single',
+    },
+  }, over || {}))
+}
+
+async function createLeague (over) {
+  grantOrganizer(OWNER)
+  const d = await expectOk(as(OWNER, hatEvent, 'create', leagueForm(over)), '建联赛')
+  return d._id
+}
+
+/** 建 n 支队、每队 teamSizes[i] 人，全部审核并锁定，然后生成赛程。 */
+async function setupLeague (teamSizes, over) {
+  const o = over || {}
+  const cfg = Object.assign({
+    teamCap: Math.max(teamSizes.length, 2),
+    minRoster: 1,
+    maxRoster: 6,
+    minLineupSize: 1,
+    format: 'single',
+  }, o.leagueConfig || {})
+  const eventId = await createLeague(Object.assign({}, o, { leagueConfig: cfg }))
+
+  let seq = 0
+  function person () {
+    seq++
+    return {
+      name: '球员' + seq,
+      gender: seq % 2 ? 'F' : 'M',
+      className: '班级' + seq,
+      studentId: 'S' + seq,
+    }
+  }
+
+  const teams = []
+  for (let i = 0; i < teamSizes.length; i++) {
+    const captain = 'player-' + seq
+    const cap = person()
+    mock.setOpenid(captain)
+    const t = await expectOk(as(captain, hatLeague, 'createLeagueTeam', Object.assign({
+      eventId: eventId, teamName: (i + 1) + '队',
+    }, cap)), '建队')
+    await expectOk(as(OWNER, hatLeague, 'approveLeagueTeam', { teamId: t._id }), '审核队伍')
+
+    const members = []
+    const capSignup = mock.all('signups').filter(function (s) { return s.openid === captain })[0]
+    members.push(capSignup._id)
+
+    for (let k = 1; k < teamSizes[i]; k++) {
+      const openid = 'player-' + seq
+      const p = person()
+      mock.setOpenid(openid)
+      const req = await expectOk(as(openid, hatLeague, 'applyJoinTeam', Object.assign({
+        teamId: t._id,
+      }, p)), '申请入队')
+      await expectOk(as(captain, hatLeague, 'approveJoinRequest', { requestId: req._id }), '批准入队')
+      const s = mock.all('signups').filter(function (x) { return x.openid === openid })[0]
+      members.push(s._id)
+    }
+    teams.push({ id: t._id, name: (i + 1) + '队', members: members })
+  }
+
+  await expectOk(as(OWNER, hatLeague, 'lockLeagueTeams', { eventId: eventId }), '锁定报名')
+  await expectOk(as(OWNER, hatLeague, 'generateFixtures', { eventId: eventId }), '生成赛程')
+  const fx = await expectOk(as(OWNER, hatLeague, 'listFixtures', { eventId: eventId }))
+  return { eventId: eventId, teams: teams, fixtures: fx.list }
+}
+
+add('联赛：建队先落成待审核，队长本人自动入队并占名额', async function () {
+  const id = await createLeague()
+  const before = mock.get('events', id)
+
+  mock.setOpenid(ALICE)
+  const t = await expectOk(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: '物理系队', name: '爱丽丝', gender: 'F',
+    className: '物理 21-1', studentId: '2021001',
+  }))
+  eq(mock.get('leagueTeams', t._id).status, 'pending', '建队要等组织者审核')
+  eq(mock.get('leagueTeams', t._id).captainOpenid, ALICE)
+
+  const after = mock.get('events', id)
+  eq(after.signupCount, before.signupCount + 1, '队长本人要算一个报名')
+  eq(after.remaining, before.remaining - 1)
+
+  const roster = mock.all('signups').filter(function (s) { return s.teamId === t._id })
+  eq(roster.length, 1)
+  eq(roster[0].teamRole, 'captain')
+  eq(roster[0].className, '物理 21-1', '联赛必填班级')
+  eq(roster[0].studentId, '2021001')
+})
+
+add('联赛：报名表强制采集班级与学号（plan v1.2.0 第 7 条）', async function () {
+  const id = await createLeague()
+  const d = await expectOk(as(OWNER, hatEvent, 'detail', { eventId: id }))
+  eq(d.event.signupFields.className.enabled, true)
+  eq(d.event.signupFields.className.required, true)
+  eq(d.event.signupFields.studentId.required, true)
+
+  mock.setOpenid(ALICE)
+  await expectErr(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: '缺学号的队', name: '爱丽丝', gender: 'F',
+    className: '物理 21-1',
+  }), 'INVALID_INPUT', '缺学号不能建队')
+})
+
+add('联赛：一个人在同一联赛里只能属于一支队伍', async function () {
+  const id = await createLeague()
+  mock.setOpenid(ALICE)
+  await expectOk(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: 'A 队', name: '爱丽丝', gender: 'F',
+    className: '物理 21-1', studentId: '1',
+  }))
+  await expectErr(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: 'B 队', name: '爱丽丝', gender: 'F',
+    className: '物理 21-1', studentId: '1',
+  }), 'ALREADY_IN_TEAM', '已经在一支队里就不能再建队')
+})
+
+add('联赛：队伍必须审核通过才计入赛程；院系联赛一院一队（允许联队）', async function () {
+  const id = await createLeague({
+    type: 'league-dept',
+    leagueConfig: {
+      teamCap: 6, minRoster: 1, maxRoster: 4, minLineupSize: 1,
+      format: 'single', departments: ['物理', '化学', '数学'],
+    },
+  })
+
+  mock.setOpenid(ALICE)
+  const t1 = await expectOk(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: '物理系队', name: '爱丽丝', gender: 'F',
+    className: '物理 21-1', studentId: '1', departmentKeys: ['物理'],
+  }))
+  mock.setOpenid(BOB)
+  const t2 = await expectOk(as(BOB, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: '另一支物理队', name: '鲍勃', gender: 'M',
+    className: '物理 21-2', studentId: '2', departmentKeys: ['物理'],
+  }))
+  // 联队：化学 + 数学
+  const t3 = await expectOk(as('player-3', hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: '化数组队', name: '球员3', gender: 'M',
+    className: '化学 21-1', studentId: '3', departmentKeys: ['化学', '数学'],
+  }))
+
+  await expectOk(as(OWNER, hatLeague, 'approveLeagueTeam', { teamId: t1._id }))
+  await expectErr(as(OWNER, hatLeague, 'approveLeagueTeam', { teamId: t2._id }),
+    'DEPARTMENT_TAKEN', '物理已被占用')
+  await expectOk(as(OWNER, hatLeague, 'approveLeagueTeam', { teamId: t3._id }),
+    '联队应当允许')
+
+  // 院系不在字典里要拒绝
+  mock.setOpenid('player-4')
+  await expectErr(as('player-4', hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: '外星系队', name: '球员4', gender: 'M',
+    className: 'x', studentId: '4', departmentKeys: ['哲学'],
+  }), 'INVALID_INPUT', '院系必须在字典里')
+})
+
+add('联赛：入队要申请、队长批准后才占名额；院系不符会被拒', async function () {
+  const id = await createLeague({
+    type: 'league-dept',
+    leagueConfig: {
+      teamCap: 4, minRoster: 1, maxRoster: 3, minLineupSize: 1,
+      format: 'single', departments: ['物理', '化学'],
+    },
+  })
+  mock.setOpenid(ALICE)
+  const t = await expectOk(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: '物理系队', name: '爱丽丝', gender: 'F',
+    className: '物理 21-1', studentId: '1', departmentKeys: ['物理'],
+  }))
+  await expectOk(as(OWNER, hatLeague, 'approveLeagueTeam', { teamId: t._id }))
+  const before = mock.get('events', id)
+
+  mock.setOpenid(BOB)
+  const req = await expectOk(as(BOB, hatLeague, 'applyJoinTeam', {
+    teamId: t._id, name: '鲍勃', gender: 'M', className: '物理 21-1',
+    studentId: '2', departmentKey: '物理',
+  }), '同院系可以申请入队')
+  eq(mock.get('events', id).signupCount, before.signupCount, '申请不占名额')
+
+  // 院系不符：物理队不接受化学系
+  mock.setOpenid('player-5')
+  await expectErr(as('player-5', hatLeague, 'applyJoinTeam', {
+    teamId: t._id, name: '球员5', gender: 'M', className: '化学 21-2',
+    studentId: '5', departmentKey: '化学',
+  }), 'DEPARTMENT_MISMATCH')
+
+  await expectOk(as(ALICE, hatLeague, 'approveJoinRequest', { requestId: req._id }))
+  eq(mock.get('events', id).signupCount, before.signupCount + 1, '批准后才占名额')
+  const member = mock.all('signups').filter(function (s) { return s.openid === BOB })[0]
+  eq(member.teamId, t._id)
+  eq(member.teamRole, 'member')
+})
+
+add('联赛：报名锁定要大名单达标，不足则整批不锁', async function () {
+  const id = await createLeague()
+  mock.setOpenid(ALICE)
+  const t = await expectOk(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: 'A 队', name: '爱丽丝', gender: 'F',
+    className: '物理 21-1', studentId: '1',
+  }))
+  // 还没审核 → 不能锁定
+  await expectErr(as(OWNER, hatLeague, 'lockLeagueTeams', { eventId: id }),
+    'PENDING_TEAMS', '有队伍待审核')
+
+  await expectOk(as(OWNER, hatLeague, 'approveLeagueTeam', { teamId: t._id }))
+  // minRoster 是 2，只有 1 个人 → 拒绝
+  await expectErr(as(OWNER, hatLeague, 'lockLeagueTeams', { eventId: id }),
+    'NOT_ENOUGH_TEAMS', '只有 1 支队伍')
+})
+
+add('联赛：生成赛程（单循环），队伍锁定后才能开赛', async function () {
+  const ctx = await setupLeague([2, 2], { format: 'single' })
+  const fx = await expectOk(as(OWNER, hatLeague, 'listFixtures', { eventId: ctx.eventId }))
+  eq(fx.list.length, 1, '2 队单循环 1 场')
+  eq(fx.list[0].teamAName + '|' + fx.list[0].teamBName,
+    ctx.teams[0].name + '|' + ctx.teams[1].name)
+  eq(fx.list[0].status, 'scheduled')
+
+  // 重新生成会撞上"已有比赛记录"之前的空赛程：应当可以重复生成而不叠加
+  await expectOk(as(OWNER, hatLeague, 'generateFixtures', { eventId: ctx.eventId }))
+  const again = await expectOk(as(OWNER, hatLeague, 'listFixtures', { eventId: ctx.eventId }))
+  eq(again.list.length, 1, '重复生成不会叠加场次')
+})
+
+add('联赛：比赛允许平局，且不落 MVP / 个人弃赛', async function () {
+  const ctx = await setupLeague([3, 3])
+  const fixtureId = ctx.fixtures[0]._id
+  const saved = await expectOk(as(OWNER, hatMatch, 'saveMatch', {
+    fixtureId: fixtureId,
+    participantsA: ctx.teams[0].members.slice(0, 2),
+    participantsB: ctx.teams[1].members.slice(0, 2),
+    scoreA: 5, scoreB: 5, status: 'finished',
+    mvpIds: [ctx.teams[1].members[2]],
+    forfeitIds: [ctx.teams[0].members[2]],
+    points: [
+      { team: 'A', scorer: ctx.teams[0].members[0], assist: null },
+      { team: 'A', scorer: ctx.teams[0].members[1], assist: null },
+      { team: 'A', scorer: ctx.teams[0].members[0], assist: null },
+      { team: 'A', scorer: ctx.teams[0].members[1], assist: null },
+      { team: 'A', scorer: ctx.teams[0].members[0], assist: null },
+      { team: 'B', scorer: ctx.teams[1].members[0], assist: null },
+      { team: 'B', scorer: ctx.teams[1].members[0], assist: null },
+      { team: 'B', scorer: ctx.teams[1].members[0], assist: null },
+      { team: 'B', scorer: ctx.teams[1].members[0], assist: null },
+      { team: 'B', scorer: ctx.teams[1].members[0], assist: null },
+    ],
+  }), '联赛的平局是正常结果')
+
+  const rec = mock.get('matches', saved._id)
+  eq(rec.scoreA, 5)
+  eq(rec.scoreB, 5)
+  eq(rec.mvpIds.length, 0, '联赛不设 MVP')
+  eq(rec.forfeitIds.length, 0, '联赛不用个人弃赛')
+  eq(mock.get('leagueFixtures', fixtureId).status, 'finished')
+  eq(mock.get('leagueFixtures', fixtureId).matchId, saved._id)
+
+  // 删除记录后赛程要退回未开始，否则它会一直显示成打完却点不进战绩
+  await expectOk(as(OWNER, hatMatch, 'removeMatch', { matchId: saved._id, fixtureId: fixtureId }))
+  eq(mock.get('leagueFixtures', fixtureId).status, 'scheduled')
+  eq(mock.get('leagueFixtures', fixtureId).matchId, '')
+})
+
+add('联赛：上场人数少于下限被拒', async function () {
+  const ctx = await setupLeague([3, 3], { leagueConfig: { minLineupSize: 3 } })
+  await expectErr(as(OWNER, hatMatch, 'saveMatch', {
+    fixtureId: ctx.fixtures[0]._id,
+    participantsA: ctx.teams[0].members.slice(0, 2),
+    participantsB: ctx.teams[1].members.slice(0, 3),
+    scoreA: 3, scoreB: 1, status: 'finished',
+  }), 'LINEUP_TOO_SMALL', '甲方只上 2 人，下限 3')
+})
+
+add('联赛：积分榜按积分 → 相互战绩 → 净胜分排序，整队弃权按约定比分计入', async function () {
+  // 四支队，两两打完一轮
+  const ctx = await setupLeague([2, 2, 2, 2])
+  const f = ctx.fixtures
+  const byPair = {}
+  f.forEach(function (x) { byPair[[x.teamAId, x.teamBId].sort().join('|')] = x })
+
+  function ids (teamIndex) { return ctx.teams[teamIndex].members }
+  function fixtureBetween (i, j) {
+    const key = [ctx.teams[i].id, ctx.teams[j].id].sort().join('|')
+    return byPair[key]
+  }
+  async function play (i, j, scoreI, scoreJ) {
+    const fx = fixtureBetween(i, j)
+    const iIsA = fx.teamAId === ctx.teams[i].id
+    await expectOk(as(OWNER, hatMatch, 'saveMatch', {
+      fixtureId: fx._id,
+      participantsA: ids(iIsA ? i : j),
+      participantsB: ids(iIsA ? j : i),
+      scoreA: iIsA ? scoreI : scoreJ,
+      scoreB: iIsA ? scoreJ : scoreI,
+      status: 'finished',
+    }))
+  }
+
+  // A 胜 B，A 胜 C，B 胜 D，C 胜 D，B 平 C → A 6 分，B 4，C 4，D 0
+  await play(0, 1, 13, 9)
+  await play(0, 2, 13, 11)
+  await play(1, 3, 13, 5)
+  // 让 C 的净胜分低于 B：两者都是 4 分，相互战绩是平局，只能靠净胜分分先后
+  await play(2, 3, 13, 10)
+  await play(1, 2, 10, 10)
+
+  const board = await expectOk(as(OWNER, hatMatch, 'leaderboard', { eventId: ctx.eventId }))
+  eq(board.mode, 'league')
+  eq(board.teams.length, 4)
+  const order = board.teams.map(function (t) { return t.name })
+  eq(order[0], ctx.teams[0].name, '6 分的队第一')
+  eq(board.teams[0].points, 6)
+  eq(board.teams[0].won, 2)
+  // B 与 C 都是 1 胜 1 平 1 负 = 4 分；相互战绩是平局，比净胜分
+  const b = board.teams.filter(function (t) { return t.name === ctx.teams[1].name })[0]
+  const c = board.teams.filter(function (t) { return t.name === ctx.teams[2].name })[0]
+  eq(b.points, 4)
+  eq(c.points, 4)
+  ok(b.rank < c.rank, 'B 净胜分更高，应排在 C 前面')
+  ok(b.diff > c.diff)
+
+  // 整队弃权：一场没打的比赛直接判 0:13
+  const fx = fixtureBetween(3, 0)
+  await expectOk(as(OWNER, hatLeague, 'forfeitFixture', {
+    fixtureId: fx._id, forfeitTeamId: ctx.teams[3].id,
+  }))
+  const board2 = await expectOk(as(OWNER, hatMatch, 'leaderboard', { eventId: ctx.eventId }))
+  const d = board2.teams.filter(function (t) { return t.name === ctx.teams[3].name })[0]
+  eq(d.played, 3)
+  eq(d.forfeitCount, 1, '弃权场次单独记一笔')
+  eq(d.lost, 3)
+  const a2 = board2.teams.filter(function (t) { return t.name === ctx.teams[0].name })[0]
+  eq(a2.won, 3, '弃权判胜也算一场胜')
+})
+
+add('联赛：报名接口拒绝个人报名，要走来入队', async function () {
+  const id = await createLeague()
+  mock.setOpenid(ALICE)
+  await expectErr(as(ALICE, hatSignup, 'submit', Object.assign({ eventId: id }, signupForm({
+    name: '爱丽丝', className: '物理 21-1', studentId: '1',
+  }))), 'LEAGUE_JOIN_TEAM')
+})
+
+add('联赛：队长不能直接退队，普通队员可以（且名额归还）', async function () {
+  const id = await createLeague()
+  mock.setOpenid(ALICE)
+  const t = await expectOk(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: 'A 队', name: '爱丽丝', gender: 'F',
+    className: '物理 21-1', studentId: '1',
+  }))
+  await expectErr(as(ALICE, hatLeague, 'leaveLeagueTeam', { teamId: t._id }),
+    'CAPTAIN_CANNOT_LEAVE')
+
+  mock.setOpenid(BOB)
+  const req = await expectOk(as(BOB, hatLeague, 'applyJoinTeam', {
+    teamId: t._id, name: '鲍勃', gender: 'M', className: '物理 21-2', studentId: '2',
+  }))
+  await expectOk(as(ALICE, hatLeague, 'approveJoinRequest', { requestId: req._id }))
+  const afterJoin = mock.get('events', id)
+
+  await expectOk(as(BOB, hatLeague, 'leaveLeagueTeam', { teamId: t._id }))
+  const afterLeave = mock.get('events', id)
+  eq(afterLeave.signupCount, afterJoin.signupCount - 1)
+  eq(afterLeave.remaining, afterJoin.remaining + 1, '退队要归还名额')
+})
+
+add('联赛：只有组织者能审核队伍、生成赛程；非联赛活动调联赛接口被拒', async function () {
+  const id = await createLeague()
+  mock.setOpenid(ALICE)
+  const t = await expectOk(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: 'A 队', name: '爱丽丝', gender: 'F',
+    className: '物理 21-1', studentId: '1',
+  }))
+
+  // 队长也不能自己批准自己的队
+  await expectErr(as(ALICE, hatLeague, 'approveLeagueTeam', { teamId: t._id }),
+    'FORBIDDEN', '审核是组织者的权限')
+  await expectErr(as(ALICE, hatLeague, 'generateFixtures', { eventId: id }),
+    'FORBIDDEN', '排赛程是组织者的权限')
+
+  // HAT 活动没有队伍与赛程
+  const hat = await createEvent()
+  await expectErr(as(OWNER, hatLeague, 'listLeagueTeams', { eventId: hat }),
+    'NOT_LEAGUE', '个人积分赛不是联赛')
+})
+
+add('联赛：队伍数达到上限后不能再建队', async function () {
+  const id = await createLeague({
+    leagueConfig: { teamCap: 2, minRoster: 1, maxRoster: 4, minLineupSize: 1, format: 'single' },
+  })
+  mock.setOpenid(ALICE)
+  await expectOk(as(ALICE, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: 'A 队', name: '爱丽丝', gender: 'F',
+    className: 'x', studentId: '1',
+  }))
+  mock.setOpenid(BOB)
+  await expectOk(as(BOB, hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: 'B 队', name: '鲍勃', gender: 'M',
+    className: 'y', studentId: '2',
+  }))
+  mock.setOpenid('player-9')
+  await expectErr(as('player-9', hatLeague, 'createLeagueTeam', {
+    eventId: id, teamName: 'C 队', name: '球员9', gender: 'M',
+    className: 'z', studentId: '3',
+  }), 'TEAM_CAP_REACHED', '队数上限 2')
 })
 
   // ---------------------------------------------------------------- 运行

@@ -9,6 +9,20 @@ const signupFields = require('../../utils/signup-fields.js')
 const TYPE_HINTS = {
   personal: '个人积分赛：可以开多场赛事、每场各自分队，名次按个人积分排。',
   classic: '经典 HAT：一个活动只分一次队、只有一个赛事，名次按队伍胜负排。',
+  'league-club': '俱乐部联赛：任何人可以建队报名，你审核通过后才算参赛；名次按队伍积分排。',
+  'league-dept': '院系联赛（马约翰杯）：以院系为单位组队，一院一队，可两院联合。',
+}
+
+/** 联赛里班级和学号固定必填（核验身份），对应的开关要禁用而不是让人点了没反应。 */
+const LOCKED_LEAGUE_FIELDS = ['className', 'studentId']
+
+function rowsFor (fields, isLeague) {
+  return signupFields.configRows(fields).map(function (r) {
+    if (isLeague && LOCKED_LEAGUE_FIELDS.indexOf(r.key) >= 0) {
+      return Object.assign({}, r, { enabled: true, required: true, locked: true })
+    }
+    return r
+  })
 }
 
 Page({
@@ -16,11 +30,13 @@ Page({
     eventId: '',
     editing: false,
     submitting: false,
-    fieldRows: signupFields.configRows(null),
+    isLeague: false,
+    isDeptLeague: false,
+    typeHint: TYPE_HINTS[eventConfig.TYPE_PERSONAL],
+    fieldRows: rowsFor(null, false),
     typeOptions: Object.keys(eventConfig.TYPES).map(function (k) {
       return { key: k, label: eventConfig.TYPES[k] }
     }),
-    typeHint: TYPE_HINTS[eventConfig.TYPE_PERSONAL],
     form: {
       // 活动类型只在新建时可选，之后不可改（见云函数 hat-event 的 update）
       type: eventConfig.TYPE_PERSONAL,
@@ -37,6 +53,17 @@ Page({
       notes: '',
       // 「仅限群聊转发可见」：勾上后活动不进公开列表，只能凭分享链接进入
       groupOnly: false,
+      // 联赛设置（非联赛类型时不提交）
+      teamCap: '16',
+      minRoster: '7',
+      maxRoster: '20',
+      minLineupSize: '5',
+      forfeitScore: '13',
+      format: 'single',
+      pointsWin: '3',
+      pointsDraw: '1',
+      pointsLoss: '0',
+      departments: '',
     },
   },
 
@@ -65,9 +92,15 @@ Page({
         const s = fmt.splitTimestamp(e.startTime)
         const en = fmt.splitTimestamp(e.endTime)
         const dl = fmt.splitTimestamp(e.signupDeadline)
+        const isLeague = eventConfig.isLeagueType(e.type)
+        const lc = e.leagueConfig || {}
         that.setData({
-          fieldRows: signupFields.configRows(e.signupFields),
+          isLeague: isLeague,
+          isDeptLeague: e.type === eventConfig.TYPE_LEAGUE_DEPT,
+          typeHint: TYPE_HINTS[e.type] || '',
+          fieldRows: rowsFor(e.signupFields, isLeague),
           form: {
+            type: e.type || eventConfig.TYPE_PERSONAL,
             name: e.name,
             location: e.location || '',
             startDate: s.date,
@@ -80,6 +113,16 @@ Page({
             capacity: String(e.capacity),
             notes: e.notes || '',
             groupOnly: !!e.groupOnly,
+            teamCap: String(lc.teamCap || 16),
+            minRoster: String(lc.minRoster || 7),
+            maxRoster: String(lc.maxRoster || 20),
+            minLineupSize: String(lc.minLineupSize || 5),
+            forfeitScore: String(lc.forfeitScore === undefined ? 13 : lc.forfeitScore),
+            format: lc.format === 'double' ? 'double' : 'single',
+            pointsWin: String(lc.pointsWin === undefined ? 3 : lc.pointsWin),
+            pointsDraw: String(lc.pointsDraw === undefined ? 1 : lc.pointsDraw),
+            pointsLoss: String(lc.pointsLoss === undefined ? 0 : lc.pointsLoss),
+            departments: (lc.departments || []).join('\n'),
           },
         })
       })
@@ -109,10 +152,21 @@ Page({
   pickType: function (e) {
     const type = e.currentTarget.dataset.type
     if (!eventConfig.TYPES[type]) return
+    const isLeague = eventConfig.isLeagueType(type)
     this.setData({
       'form.type': type,
+      isLeague: isLeague,
+      isDeptLeague: type === eventConfig.TYPE_LEAGUE_DEPT,
       typeHint: TYPE_HINTS[type] || '',
+      fieldRows: rowsFor(null, isLeague),
     })
+  },
+
+  /** 赛制：单循环 / 双循环。 */
+  pickFormat: function (e) {
+    const v = e.currentTarget.dataset.value
+    if (v !== 'single' && v !== 'double') return
+    this.setData({ 'form.format': v })
   },
 
   /**
@@ -137,17 +191,76 @@ Page({
 
   submit: function () {
     const f = this.data.form
+    const isLeague = this.data.isLeague
+    const isDept = this.data.isDeptLeague
 
     if (!f.name.trim()) return warn('请填写活动名称')
     if (!f.startDate || !f.startTime) return warn('请选择开始时间')
 
     const teamCount = Number(f.teamCount)
     const capacity = Number(f.capacity)
-    if (!(teamCount >= 2 && teamCount <= 20 && Math.floor(teamCount) === teamCount)) {
+    if (!isLeague && !(teamCount >= 2 && teamCount <= 20 && Math.floor(teamCount) === teamCount)) {
       return warn('队伍数需要是 2 到 20 之间的整数')
     }
-    if (!(capacity >= teamCount && capacity <= 500 && Math.floor(capacity) === capacity)) {
+    if (!(capacity >= (isLeague ? 2 : teamCount) && capacity <= 500 &&
+        Math.floor(capacity) === capacity)) {
       return warn('人数上限不能少于队伍数，且不超过 500')
+    }
+
+    // 联赛设置：客户端先拦一遍明显写错的，免得来回一次才发现
+    let leagueConfig = null
+    if (isLeague) {
+      const teamCap = Number(f.teamCap)
+      const minRoster = Number(f.minRoster)
+      const maxRoster = Number(f.maxRoster)
+      const lineup = Number(f.minLineupSize)
+      const forfeitScore = Number(f.forfeitScore)
+      const win = Number(f.pointsWin)
+      const draw = Number(f.pointsDraw)
+      const loss = Number(f.pointsLoss)
+
+      if (!(teamCap >= 2 && teamCap <= 32 && Math.floor(teamCap) === teamCap)) {
+        return warn('队伍数上限需要是 2 到 32 之间的整数')
+      }
+      if (!(minRoster >= 1 && minRoster <= 40 && Math.floor(minRoster) === minRoster)) {
+        return warn('大名单下限需要是 1 到 40 之间的整数')
+      }
+      if (!(maxRoster >= minRoster && maxRoster <= 40 && Math.floor(maxRoster) === maxRoster)) {
+        return warn('大名单上限不能小于下限，且不超过 40')
+      }
+      if (!(lineup >= 1 && lineup <= Math.min(maxRoster, 20) && Math.floor(lineup) === lineup)) {
+        return warn('每场上场下限需要是 1 到 ' + Math.min(maxRoster, 20) + ' 之间的整数')
+      }
+      if (![win, draw, loss].every(function (n) { return n >= 0 && n <= 10 && Math.floor(n) === n })) {
+        return warn('胜平负积分需要是 0 到 10 之间的整数')
+      }
+      if (win <= loss) return warn('胜场积分必须高于负场积分')
+      if (draw < loss || draw > win) return warn('平局积分需要在负场和胜场之间')
+      if (!(forfeitScore >= 0 && forfeitScore <= 99 && Math.floor(forfeitScore) === forfeitScore)) {
+        return warn('弃权判分需要是 0 到 99 之间的整数')
+      }
+
+      const depts = String(f.departments || '')
+        .split(/[\n,，、]/)
+        .map(function (s) { return s.trim() })
+        .filter(function (s) { return !!s })
+      const uniq = depts.filter(function (s, i) { return depts.indexOf(s) === i })
+      if (isDept && uniq.length === 0) return warn('院系联赛请填写院系名单')
+      if (isDept && uniq.length > teamCap) {
+        return warn('院系有 ' + uniq.length + ' 个，队伍数上限只有 ' + teamCap + '，请调大上限')
+      }
+      leagueConfig = {
+        teamCap: teamCap,
+        minRoster: minRoster,
+        maxRoster: maxRoster,
+        minLineupSize: lineup,
+        format: f.format,
+        pointsWin: win,
+        pointsDraw: draw,
+        pointsLoss: loss,
+        forfeitScore: forfeitScore,
+        departments: uniq,
+      }
     }
 
     const startTime = fmt.toTimestamp(f.startDate, f.startTime)
@@ -181,6 +294,8 @@ Page({
     }
     // 类型只在新建时提交：编辑页不显示这个选择器，云函数也不会改它
     if (!this.data.editing) payload.type = f.type
+    // 联赛配置：编辑时也提交（组织者可以改队伍上限、判分规则）
+    if (leagueConfig) payload.leagueConfig = leagueConfig
 
     const that = this
     this.setData({ submitting: true })

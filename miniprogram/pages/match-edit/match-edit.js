@@ -23,6 +23,9 @@ Page({
     tournamentId: '',
     eventId: '',
     matchId: '',
+    fixtureId: '',
+    isLeague: false,
+    minLineupSize: 1,
     loading: true,
     failMessage: '',
     submitting: false,
@@ -92,8 +95,18 @@ Page({
   onLoad: function (q) {
     const that = this
     this._ptSeq = 0
-    this.setData({ tournamentId: q.tournamentId || '', matchId: q.matchId || '' })
+    this.setData({
+      tournamentId: q.tournamentId || '',
+      fixtureId: q.fixtureId || '',
+      matchId: q.matchId || '',
+    })
     if (q.matchId) wx.setNavigationBarTitle({ title: '比赛记录' })
+
+    // 联赛：双方与名单来自赛程，规则来自联赛设置
+    if (q.fixtureId) {
+      this.loadLeague(q.fixtureId)
+      return
+    }
 
     // 队伍成员带姓名和水平，从 getDivision 拿；listMatches 只返回 id。
     api.team('getDivision', { tournamentId: q.tournamentId }, { loading: '加载中', toastError: false })
@@ -117,6 +130,55 @@ Page({
           if (q.matchId) return that.prefill(q.matchId)
           return null
         })
+      })
+      .catch(function (e) {
+        that.setData({ loading: false, failMessage: e.message })
+      })
+  },
+
+  /**
+   * 联赛的比赛：一次请求拿到双方、名单、规则和已有记录。
+   *
+   * HAT 需要两次请求（getDivision + listMatches），联赛这边两者合一，
+   * 因为"谁能上场"和"规则是什么"都挂在同一个 fixture 上。
+   */
+  loadLeague: function (fixtureId) {
+    const that = this
+    return api.match('getMatchContext', { fixtureId: fixtureId },
+      { loading: '加载中', toastError: false })
+      .then(function (d) {
+        that._matches = d.list || []
+        const teams = d.division.teams.map(function (t) {
+          return { index: t.index, name: t.name, members: t.members }
+        })
+        that.setData({
+          loading: false,
+          isLeague: true,
+          eventId: d.eventId,
+          boardLabel: eventConfig.boardLabel(d.eventType),
+          canSeeLevel: false,
+          tournamentName: d.tournamentName,
+          teams: teams,
+          rules: mr.normalizeRules(d.rules),
+          minLineupSize: d.minLineupSize || 1,
+        })
+        that.tickClock()
+
+        if (that._matches.length > 0) return that.prefill(that._matches[0]._id)
+
+        // 新开一场：默认 A 方 vs B 方，上场名单先全选（记分员再取消没来的人）
+        that.setData({
+          teamAIndex: 0,
+          teamBIndex: 1,
+          teamAName: teams[0].name,
+          teamBName: teams[1].name,
+          rosterA: that.buildRoster(0, null),
+          rosterB: that.buildRoster(1, null),
+        }, function () {
+          that.refreshScore()
+          that.refreshPending()
+        })
+        return null
       })
       .catch(function (e) {
         that.setData({ loading: false, failMessage: e.message })
@@ -357,6 +419,12 @@ Page({
     }
     if (countChecked(d.rosterB) === 0) {
       warn('乙方至少要有 1 名上场队员')
+      return false
+    }
+    // 联赛在联赛设置里规定了每场最少上场人数，先在本地拦一道，别等提交才报错
+    const min = d.isLeague ? (d.minLineupSize || 1) : 1
+    if (countChecked(d.rosterA) < min || countChecked(d.rosterB) < min) {
+      warn('每方上场人数不能少于 ' + min + ' 人')
       return false
     }
     return true
@@ -753,7 +821,8 @@ Page({
     const a = d.scoreA
     const b = d.scoreB
     if (a === 0 && b === 0) return warn('还没有记录任何得分，先记一分再保存')
-    if (final && a === b) return warn('不允许平局，请把分出胜负的每一分都记上')
+    // 联赛的平局是正常结果（平局各得 1 分），只有 HAT 要求分出胜负
+    if (final && a === b && !d.isLeague) return warn('不允许平局，请把分出胜负的每一分都记上')
 
     this.setData({ submitting: true })
     api.match('saveMatch', this.buildPayload(final ? 'finished' : 'live'),
@@ -782,11 +851,45 @@ Page({
   saveLive: function () { this.submit(false) },
   finishAndSave: function () { this.submit(true) },
 
+  /**
+   * 删除这场战绩。联赛的赛程会退回"未开始"，可以重新录；
+   * HAT 的比赛记录删掉就没了（赛事和分队还在）。
+   */
+  removeThisMatch: function () {
+    const that = this
+    const d = this.data
+    if (!d.matchId) {
+      wx.showToast({ title: '还没有保存过的记录', icon: 'none' })
+      return
+    }
+    wx.showModal({
+      title: '删除这场战绩',
+      content: d.isLeague
+        ? '删除后这场比赛回到「未开始」，可以重新录。确定吗？'
+        : '删除后这场比赛的比分和逐分明细都会消失，积分榜随之减少一场。确定吗？',
+      confirmColor: '#b4322c',
+      success: function (r) {
+        if (!r.confirm) return
+        api.match('removeMatch', {
+          matchId: d.matchId,
+          fixtureId: d.fixtureId || '',
+          tournamentId: d.tournamentId || '',
+        }, { loading: '删除中' })
+          .then(function () {
+            wx.showToast({ title: '已删除', icon: 'success' })
+            setTimeout(function () { wx.navigateBack() }, 600)
+          })
+          .catch(function () {})
+      },
+    })
+  },
+
   /** 提交给 saveMatch 的数据。手动保存和自动暂存共用，避免两边字段漂移。 */
   buildPayload: function (status) {
     const d = this.data
     return {
       tournamentId: d.tournamentId,
+      fixtureId: d.fixtureId || '',
       matchId: d.matchId,
       teamAIndex: d.teamAIndex,
       teamBIndex: d.teamBIndex,

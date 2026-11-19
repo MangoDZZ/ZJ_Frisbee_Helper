@@ -215,10 +215,14 @@
           <button class="btn btn-ghost btn-sm" bindtap="goLeaderboard">{{boardLabel}}</button>
           <button class="btn btn-plain btn-sm" bindtap="goStats">查看数据</button>
         </view>
+        <view wx:if="{{matchId}}" class="gap">
+          <button class="btn btn-danger btn-sm" bindtap="removeThisMatch">删除这场战绩</button>
+        </view>
       </view>
 
-      <!-- 弃赛登记挪到这里：一场打完才知道谁最终没来 -->
-      <view class="card">
+      <!-- 弃赛登记挪到这里：一场打完才知道谁最终没来。
+           联赛不设个人弃赛（用人不均是常态，扣分没有意义），整队不来走赛程页的"整队弃权"。 -->
+      <view wx:if="{{!isLeague}}" class="card">
         <view class="card-title">弃赛登记</view>
         <view class="field-hint">
           弃赛人员本场扣 3 分、不计胜负积分；活动内累计弃赛 2 次及以上，最终积分归零。
@@ -231,7 +235,7 @@
         </view>
       </view>
 
-      <view wx:if="{{mvpSide}}" class="card">
+      <view wx:if="{{mvpSide && !isLeague}}" class="card">
         <view class="card-title">本场 MVP</view>
         <view class="field-hint">
           由胜方从败方的上场队员中选出 2 名，每人额外 +1 分。可以先不选，之后再补。

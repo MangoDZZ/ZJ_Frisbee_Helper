@@ -1,0 +1,20 @@
+/* 院系多选：小院系联队要靠它，所以做成可点选的标签 */
+.dept-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+}
+.dept-chip {
+  padding: 10rpx 22rpx;
+  font-size: 26rpx;
+  color: #4b5563;
+  background: #f4f5f7;
+  border: 2rpx solid #e5e7eb;
+  border-radius: 999rpx;
+}
+.dept-on {
+  color: #fff;
+  background: var(--theme);
+  border-color: var(--theme);
+  font-weight: 600;
+}
