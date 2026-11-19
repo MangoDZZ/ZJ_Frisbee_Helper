@@ -1277,9 +1277,12 @@ const actions = {
     const noView = await store.requireEventView(db, evt, r)
     if (noView) return noView
 
-    const pub = await divisions.where({ eventId: evt._id, published: true }).limit(1).count()
-    if (pub.total === 0 && !isOrganizer) {
-      return err('DIVISION_NOT_PUBLISHED', '分队结果还没发布')
+    // 联赛没有随机事件，也不该因为"没分队"就把这个接口挡掉：调用方拿空列表即可
+    if (!eventConfig.isLeague(evt)) {
+      const pub = await divisions.where({ eventId: evt._id, published: true }).limit(1).count()
+      if (pub.total === 0 && !isOrganizer) {
+        return err('DIVISION_NOT_PUBLISHED', '分队结果还没发布')
+      }
     }
 
     const su = await store.loadSignups(db, evt._id)
@@ -1332,9 +1335,12 @@ const actions = {
     if (noView) return noView
 
     // 和积分榜同样的门槛：参与者至少要有一场赛事已发布。
-    const pub = await divisions.where({ eventId: evt._id, published: true }).limit(1).count()
-    if (pub.total === 0 && !isOrganizer) {
-      return err('DIVISION_NOT_PUBLISHED', '分队结果还没发布')
+    // 联赛没有"分队发布"这回事，选手本来就能看得分助攻，所以不受这条限制。
+    if (!eventConfig.isLeague(evt)) {
+      const pub = await divisions.where({ eventId: evt._id, published: true }).limit(1).count()
+      if (pub.total === 0 && !isOrganizer) {
+        return err('DIVISION_NOT_PUBLISHED', '分队结果还没发布')
+      }
     }
 
     const su = await store.loadSignups(db, evt._id)

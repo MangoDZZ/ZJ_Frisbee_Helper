@@ -3640,6 +3640,31 @@ add('联赛：队伍数达到上限后不能再建队', async function () {
   }), 'TEAM_CAP_REACHED', '队数上限 2')
 })
 
+add('联赛：参与者（非组织者）能看积分榜与得分助攻榜', async function () {
+  const ctx = await setupLeague([2, 2])
+  const a0 = ctx.teams[0].members[0]
+  await expectOk(as(OWNER, hatMatch, 'saveMatch', {
+    fixtureId: ctx.fixtures[0]._id,
+    participantsA: ctx.teams[0].members,
+    participantsB: ctx.teams[1].members,
+    scoreA: 2, scoreB: 1, status: 'finished',
+    points: [
+      { team: 'A', scorer: a0, assist: null },
+      { team: 'A', scorer: a0, assist: null },
+      { team: 'B', scorer: ctx.teams[1].members[0], assist: null },
+    ],
+  }))
+
+  // 联赛没有"分队已发布"这一步，选手不该被它挡住
+  mock.setOpenid('player-1')
+  const board = await expectOk(as('player-1', hatMatch, 'leaderboard', { eventId: ctx.eventId }))
+  eq(board.mode, 'league')
+  const stats = await expectOk(as('player-1', hatMatch, 'pointStats', { eventId: ctx.eventId }))
+  eq(stats.matchCount, 1)
+  const row = stats.rows.filter(function (x) { return x.signupId === a0 })[0]
+  eq(row.goals, 2, '射手榜要能看到')
+})
+
   // ---------------------------------------------------------------- 运行
 
   ; (async function run() {
