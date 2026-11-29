@@ -33,7 +33,38 @@
   border-bottom: 2rpx solid #f4f5f7;
 }
 .fix-row:last-child { border-bottom: none; }
+.fix-line {
+  display: flex;
+  align-items: flex-start;
+}
 .fix-main { flex: 1; min-width: 0; }
+
+/* 批量删除：勾选框与选中高亮 */
+.fix-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8rpx 8rpx;
+}
+.fix-tools .row { flex: none; }
+.gap-r { margin-right: 24rpx; }
+.fix-check {
+  flex: none;
+  width: 40rpx;
+  height: 40rpx;
+  line-height: 40rpx;
+  margin: 4rpx 16rpx 0 0;
+  border: 2rpx solid #cfd4da;
+  border-radius: 8rpx;
+  text-align: center;
+  font-size: 24rpx;
+  color: #fff;
+}
+.fix-check-on {
+  background: #b4322c;
+  border-color: #b4322c;
+}
+.fix-row-on { background: #fdf3f2; border-radius: 8rpx; }
 .fix-score {
   font-size: 32rpx;
   font-weight: 700;

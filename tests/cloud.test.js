@@ -3866,6 +3866,58 @@ add('联赛：只有组织者能设置分组与解除锁定', async function () 
     'FORBIDDEN')
 })
 
+add('联赛：批量删除赛程——没录战绩的删掉，含已录战绩的整批拒绝', async function () {
+  const ctx = await setupLeague([2, 2, 2])
+  const list = ctx.fixtures
+  eq(list.length, 3, '三队单循环共 3 场')
+
+  // 先打一场，让其中一场带上战绩
+  const played = list[0]
+  const a = ctx.teams.filter(function (x) { return x.id === played.teamAId })[0]
+  const b = ctx.teams.filter(function (x) { return x.id === played.teamBId })[0]
+  await expectOk(as(OWNER, hatMatch, 'saveMatch', {
+    fixtureId: played._id,
+    participantsA: a.members, participantsB: b.members,
+    scoreA: 13, scoreB: 9, status: 'finished',
+  }))
+
+  // 混进一场已录战绩的，整批拒绝：比赛记录按 fixtureId 挂着，删了赛程就成孤儿
+  const e = await expectErr(as(OWNER, hatLeague, 'removeFixtures', {
+    eventId: ctx.eventId,
+    fixtureIds: [list[1]._id, played._id],
+  }), 'MATCHES_EXIST', '整批拒绝')
+  eq(e.detail.blockedCount, 1)
+  eq(mock.all('leagueFixtures').length, 3, '被拒绝时一场都不能删')
+
+  // 只选干净的：两场都删掉
+  const r = await expectOk(as(OWNER, hatLeague, 'removeFixtures', {
+    eventId: ctx.eventId,
+    fixtureIds: [list[1]._id, list[2]._id],
+  }))
+  eq(r.removed, 2)
+  const left = await expectOk(as(OWNER, hatLeague, 'listFixtures', { eventId: ctx.eventId }))
+  eq(left.list.length, 1)
+  eq(left.list[0]._id, played._id, '留下来的正是已录战绩那场')
+})
+
+add('联赛：批量删除赛程的边界——空选择、不存在、非组织者', async function () {
+  const ctx = await setupLeague([2, 2])
+
+  await expectErr(as(OWNER, hatLeague, 'removeFixtures', {
+    eventId: ctx.eventId, fixtureIds: [],
+  }), 'INVALID_INPUT', '没选中任何赛程')
+
+  await expectErr(as(OWNER, hatLeague, 'removeFixtures', {
+    eventId: ctx.eventId, fixtureIds: ['no-such-fixture'],
+  }), 'NOT_FOUND', '不存在的赛程')
+
+  mock.setOpenid('player-1')
+  await expectErr(as('player-1', hatLeague, 'removeFixtures', {
+    eventId: ctx.eventId, fixtureIds: [ctx.fixtures[0]._id],
+  }), 'FORBIDDEN', '只有组织者能删赛程')
+  eq(mock.all('leagueFixtures').length, 1, '被拒绝后赛程还在')
+})
+
   // ---------------------------------------------------------------- 运行
 
   ; (async function run() {

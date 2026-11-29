@@ -49,6 +49,9 @@ const MIN_TEAMS_TO_SCHEDULE = 2
 const MAX_GROUP_NAME = 4
 const MAX_GROUPS = 16
 const MIN_TEAMS_PER_GROUP = 2
+// 一次批量删除的上限。云函数默认 3 秒超时，删太多会删到一半被打断，
+// 剩下的比赛留在库里反而更难收拾
+const MAX_BULK_DELETE = 200
 
 /**
  * 联赛不采集水平（needsLevel 对联赛返回 false），但 signups 里这个字段 everywhere
@@ -1334,6 +1337,58 @@ const actions = {
     }
     await leagueFixtures.doc(id).remove()
     return ok({ removed: true })
+  },
+
+  /**
+   * 批量删除赛程。
+   *
+   * **只要有一场已录入战绩，整批拒绝**，和单场删除同一条规则：比赛记录按 fixtureId
+   * 挂着，删了赛程就成孤儿。半删半留的语义没法解释，所以宁可整批不动。
+   */
+  async removeFixtures (d, r) {
+    const e = await loadLeagueEvent(d.eventId)
+    if (e.error) return e.error
+    const evt = e.value
+    const forbidden = requireManage(evt, r)
+    if (forbidden) return forbidden
+
+    const raw = Array.isArray(d.fixtureIds) ? d.fixtureIds : []
+    const ids = []
+    for (let i = 0; i < raw.length; i++) {
+      const id = trimStr(raw[i])
+      if (id && ids.indexOf(id) < 0) ids.push(id)
+    }
+    if (ids.length === 0) return err('INVALID_INPUT', '没有选中任何赛程')
+    if (ids.length > MAX_BULK_DELETE) {
+      return err('INVALID_INPUT', '一次最多删除 ' + MAX_BULK_DELETE + ' 场，请分批操作')
+    }
+
+    // 云数据库没有"按 id 批量删"，先按 id 取出来做校验，再按条件删
+    const rows = await fetchByIds(db, 'leagueFixtures', ids, { label: '待删除赛程' })
+    const mine = {}
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].eventId === evt._id) mine[rows[i]._id] = rows[i]
+    }
+    const missing = ids.filter(function (id) { return !mine[id] })
+    if (missing.length > 0) {
+      return err('NOT_FOUND', '有 ' + missing.length + ' 场赛程不存在或不属于本活动，请刷新后重试')
+    }
+
+    const blocked = ids.filter(function (id) { return !!mine[id].matchId })
+    if (blocked.length > 0) {
+      return err('MATCHES_EXIST',
+        '选中的比赛里有 ' + blocked.length + ' 场已经录入了战绩，请先删掉比赛记录再删赛程',
+        { blockedCount: blocked.length })
+    }
+
+    let removed = 0
+    for (let i = 0; i < ids.length; i += 100) {
+      removed += await removeWhere(db, 'leagueFixtures', {
+        eventId: evt._id,
+        _id: _.in(ids.slice(i, i + 100)),
+      })
+    }
+    return ok({ removed: removed })
   },
 
   /** 整队弃权：对方按联赛配置的弃权分判胜，不写比赛记录。 */

@@ -63,6 +63,12 @@ Page({
     rounds: [],
     fixtureCount: 0,
     totalRounds: 0,
+    // 批量删除赛程：selMap 以 fixtureId 为键，WXML 里直接 selMap[f._id] 取，
+    // 嵌套两层 wx:for 下没有别的办法逐场判断选中状态
+    selectMode: false,
+    selMap: {},
+    selCount: 0,
+    allSelected: false,
 
     table: [],
     matchCount: 0,
@@ -142,6 +148,12 @@ Page({
         fixtureCount: (f && f.list ? f.list.length : 0),
         totalRounds: maxRound(f && f.list),
 
+        // 每次重新载入都退出批量选择：赛程可能已经被重新生成，旧的选中 id 会指向不存在的场次
+        selectMode: false,
+        selMap: {},
+        selCount: 0,
+        allSelected: false,
+
         tableFailText: tableFail,
         table: b && b.teams ? b.teams.map(decorateTableRow) : [],
         matchCount: b && b.matchCount ? b.matchCount : 0,
@@ -157,7 +169,9 @@ Page({
   },
 
   switchTab: function (e) {
-    this.setData({ tab: e.currentTarget.dataset.tab })
+    const tab = e.currentTarget.dataset.tab
+    // 批量删除只在赛程页有意义，切走时一并退出，免得回来时是一堆已勾选的旧状态
+    this.setData({ tab: tab, selectMode: false, selMap: {}, selCount: 0, allSelected: false })
   },
 
   openTeam: function (e) {
@@ -205,6 +219,11 @@ Page({
   openFixture: function (e) {
     const id = e.currentTarget.dataset.id
     const status = e.currentTarget.dataset.status
+    // 批量删除模式下点一场比赛是"选中它"，不是进记录页
+    if (this.data.selectMode) {
+      this.togglePick(id)
+      return
+    }
     if (status === 'cancelled') {
       wx.showToast({ title: '这场比赛已取消', icon: 'none' })
       return
@@ -312,6 +331,85 @@ Page({
           { loading: '登记中' })
           .then(function () {
             wx.showToast({ title: '已登记弃权', icon: 'success' })
+            return that.load()
+          })
+          .catch(function () {})
+      },
+    })
+  },
+
+  /**
+   * 可删除的场次 = 还没录入战绩的场次。已录战绩的干脆不让选中：
+   * 后端也会整批拒绝，让人先选中再吃一个失败提示是多余的一步。
+   */
+  deletableIds: function () {
+    const out = []
+    for (let i = 0; i < this.data.rounds.length; i++) {
+      const list = this.data.rounds[i].list
+      for (let j = 0; j < list.length; j++) {
+        if (!list[j].matchId) out.push(list[j]._id)
+      }
+    }
+    return out
+  },
+
+  toggleSelectMode: function () {
+    const on = !this.data.selectMode
+    this.setData({ selectMode: on, selMap: {}, selCount: 0, allSelected: false })
+    if (on) wx.showToast({ title: '点比赛选中，再点底部删除', icon: 'none' })
+  },
+
+  togglePick: function (e) {
+    const id = typeof e === 'string' ? e : e.currentTarget.dataset.id
+    if (this.deletableIds().indexOf(id) < 0) {
+      wx.showToast({ title: '这场已录入战绩，先删比赛记录', icon: 'none' })
+      return
+    }
+    const map = Object.assign({}, this.data.selMap)
+    if (map[id]) delete map[id]
+    else map[id] = true
+    this.applySelection(map)
+  },
+
+  selectAll: function () {
+    if (this.data.allSelected) {
+      this.applySelection({})
+      return
+    }
+    const ids = this.deletableIds()
+    const map = {}
+    for (let i = 0; i < ids.length; i++) map[ids[i]] = true
+    this.applySelection(map)
+  },
+
+  applySelection: function (map) {
+    const ids = this.deletableIds()
+    let n = 0
+    for (let i = 0; i < ids.length; i++) {
+      if (map[ids[i]]) n++
+    }
+    this.setData({
+      selMap: map,
+      selCount: n,
+      allSelected: ids.length > 0 && n === ids.length,
+    })
+  },
+
+  bulkDelete: function () {
+    const that = this
+    const map = this.data.selMap
+    const ids = this.deletableIds().filter(function (id) { return map[id] })
+    if (ids.length === 0) return
+    wx.showModal({
+      title: '删除 ' + ids.length + ' 场赛程',
+      content: '删除后不可恢复。已登记的弃权会一起清掉，积分榜随之变化。',
+      confirmText: '删除',
+      success: function (r) {
+        if (!r.confirm) return
+        api.league('removeFixtures', { eventId: that.data.eventId, fixtureIds: ids },
+          { loading: '删除中' })
+          .then(function (d) {
+            wx.showToast({ title: '已删除 ' + d.removed + ' 场', icon: 'success' })
             return that.load()
           })
           .catch(function () {})

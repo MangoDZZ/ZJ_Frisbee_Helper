@@ -91,26 +91,45 @@
         </view>
       </view>
 
+      <view wx:if="{{isOrganizer && fixtureCount > 0}}" class="fix-tools">
+        <text class="muted small">
+          {{selectMode ? (selCount > 0 ? '已选 ' + selCount + ' 场' : '点比赛名称选中要删的场次') : ''}}
+        </text>
+        <view class="row">
+          <text wx:if="{{selectMode}}" class="link gap-r" bindtap="selectAll">
+            {{allSelected ? '全不选' : '全选未录入的'}}
+          </text>
+          <text class="link" bindtap="toggleSelectMode">{{selectMode ? '退出' : '批量删除'}}</text>
+        </view>
+      </view>
+
       <view wx:for="{{rounds}}" wx:key="index" class="card">
         <view class="card-title">
           <text wx:if="{{item.group}}" class="tag tag-group">{{item.group}} 组</text>
           第 {{item.round}} 轮
         </view>
-        <view wx:for="{{item.list}}" wx:for-item="f" wx:key="_id" class="fix-row">
-          <view class="fix-main" data-id="{{f._id}}" data-status="{{f.status}}" bindtap="openFixture">
-            <view class="row-between">
-              <text class="strong">{{f.teamAName}}</text>
-              <text class="fix-score">{{f.scoreText}}</text>
-              <text class="strong">{{f.teamBName}}</text>
+        <view wx:for="{{item.list}}" wx:for-item="f" wx:key="_id"
+              class="fix-row {{selMap[f._id] ? 'fix-row-on' : ''}}">
+          <view class="fix-line">
+            <view wx:if="{{selectMode}}" class="fix-check {{selMap[f._id] ? 'fix-check-on' : ''}}"
+                  data-id="{{f._id}}" catchtap="togglePick">
+              {{selMap[f._id] ? '✓' : ''}}
             </view>
-            <view class="muted small">
-              <text class="tag {{f.statusClass}}">{{f.statusText}}</text>
-              <text wx:if="{{f.timeText}}"> {{f.timeText}}</text>
-              <text wx:if="{{f.venue}}"> · {{f.venue}}</text>
-              <text wx:if="{{f.forfeitText}}" class="fix-forfeit"> · {{f.forfeitText}}</text>
+            <view class="fix-main" data-id="{{f._id}}" data-status="{{f.status}}" bindtap="openFixture">
+              <view class="row-between">
+                <text class="strong">{{f.teamAName}}</text>
+                <text class="fix-score">{{f.scoreText}}</text>
+                <text class="strong">{{f.teamBName}}</text>
+              </view>
+              <view class="muted small">
+                <text class="tag {{f.statusClass}}">{{f.statusText}}</text>
+                <text wx:if="{{f.timeText}}"> {{f.timeText}}</text>
+                <text wx:if="{{f.venue}}"> · {{f.venue}}</text>
+                <text wx:if="{{f.forfeitText}}" class="fix-forfeit"> · {{f.forfeitText}}</text>
+              </view>
             </view>
           </view>
-          <view wx:if="{{isOrganizer && !f.matchId && f.status !== 'cancelled'}}" class="fix-ops">
+          <view wx:if="{{isOrganizer && !selectMode && !f.matchId && f.status !== 'cancelled'}}" class="fix-ops">
             <text class="link" data-id="{{f._id}}" data-a="{{f.teamAId}}" data-b="{{f.teamBId}}"
                   data-an="{{f.teamAName}}" data-bn="{{f.teamBName}}" catchtap="forfeit">弃权登记</text>
             <text class="link" data-id="{{f._id}}" catchtap="editFixture">改期</text>
@@ -172,11 +191,19 @@
 </view>
 
 <view wx:if="{{!loading && !failMessage}}" class="footer-bar">
-  <button wx:if="{{tab === 'teams' && canCreateTeam}}" class="btn" bindtap="createTeam">建队报名</button>
-  <button wx:elif="{{tab === 'schedule' && isOrganizer && canGenerate}}" class="btn" bindtap="generate">
-    {{fixtureCount > 0 ? '重新生成赛程' : '生成赛程'}}
-  </button>
-  <button wx:elif="{{tab === 'schedule' && isOrganizer}}" class="btn btn-plain" bindtap="addFixture">添加比赛</button>
-  <button wx:elif="{{tab === 'table'}}" class="btn btn-plain" bindtap="goStats">得分助攻</button>
-  <button class="btn btn-ghost" open-type="share">分享</button>
+  <block wx:if="{{selectMode}}">
+    <button class="btn btn-ghost" bindtap="toggleSelectMode">取消</button>
+    <button class="btn btn-danger" bindtap="bulkDelete" disabled="{{selCount === 0}}">
+      删除 {{selCount}} 场
+    </button>
+  </block>
+  <block wx:else>
+    <button wx:if="{{tab === 'teams' && canCreateTeam}}" class="btn" bindtap="createTeam">建队报名</button>
+    <button wx:elif="{{tab === 'schedule' && isOrganizer && canGenerate}}" class="btn" bindtap="generate">
+      {{fixtureCount > 0 ? '重新生成赛程' : '生成赛程'}}
+    </button>
+    <button wx:elif="{{tab === 'schedule' && isOrganizer}}" class="btn btn-plain" bindtap="addFixture">添加比赛</button>
+    <button wx:elif="{{tab === 'table'}}" class="btn btn-plain" bindtap="goStats">得分助攻</button>
+    <button class="btn btn-ghost" open-type="share">分享</button>
+  </block>
 </view>
