@@ -84,23 +84,33 @@
 
     <!-- ---------------------------------------------------------------- 赛程 -->
     <block wx:elif="{{tab === 'schedule'}}">
-      <view wx:if="{{fixtureCount === 0}}" class="empty">
-        <view class="empty-title">还没有赛程</view>
-        <view class="small">
-          {{isOrganizer ? '队伍审核通过并锁定后，可以一键生成单/双循环赛程' : '组织者还没有发布赛程'}}
-        </view>
-      </view>
-
       <view wx:if="{{isOrganizer && fixtureCount > 0}}" class="fix-tools">
         <text class="muted small">
           {{selectMode ? (selCount > 0 ? '已选 ' + selCount + ' 场' : '点比赛名称选中要删的场次') : ''}}
         </text>
         <view class="row">
+          <!-- 生成赛程会占住底部主按钮，所以手动添加的入口放在这里：
+               想跳过自动赛程、一场场自己排的组织者不能没有路走 -->
+          <text wx:if="{{canGenerate && !selectMode}}" class="link gap-r" bindtap="addFixture">＋ 添加比赛</text>
           <text wx:if="{{selectMode}}" class="link gap-r" bindtap="selectAll">
             {{allSelected ? '全不选' : '全选未录入的'}}
           </text>
-          <text class="link" bindtap="toggleSelectMode">{{selectMode ? '退出' : '批量删除'}}</text>
+          <text wx:if="{{selectMode || fixtureCount > 0}}" class="link" bindtap="toggleSelectMode">
+            {{selectMode ? '退出' : '批量删除'}}
+          </text>
         </view>
+      </view>
+
+      <view wx:if="{{fixtureCount === 0}}" class="empty">
+        <view class="empty-title">还没有赛程</view>
+        <view class="small">
+          {{isOrganizer
+            ? (teamCount >= 2 ? '可以一键生成循环赛程，也可以跳过这一步、自己一场场添加。' : '先审核通过至少 2 支队伍，才能生成或手动添加赛程。')
+            : '组织者还没有发布赛程'}}
+        </view>
+        <button wx:if="{{isOrganizer && teamCount >= 2}}" class="btn btn-plain btn-sm gap" bindtap="addFixture">
+          手动添加比赛
+        </button>
       </view>
 
       <view wx:for="{{rounds}}" wx:key="index" class="card">
@@ -202,7 +212,7 @@
     <button wx:elif="{{tab === 'schedule' && isOrganizer && canGenerate}}" class="btn" bindtap="generate">
       {{fixtureCount > 0 ? '重新生成赛程' : '生成赛程'}}
     </button>
-    <button wx:elif="{{tab === 'schedule' && isOrganizer}}" class="btn btn-plain" bindtap="addFixture">添加比赛</button>
+    <button wx:elif="{{tab === 'schedule' && isOrganizer && teamCount >= 2}}" class="btn btn-plain" bindtap="addFixture">添加比赛</button>
     <button wx:elif="{{tab === 'table'}}" class="btn btn-plain" bindtap="goStats">得分助攻</button>
     <button class="btn btn-ghost" open-type="share">分享</button>
   </block>
