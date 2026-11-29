@@ -581,7 +581,21 @@ async function loadLeagueBoardData (evt, isOrganizer) {
 function buildLeagueBoard (evt, data, rows, liveCount, isOrganizer) {
   const cfg = eventConfig.normalizeLeagueConfig(evt.leagueConfig, eventConfig.typeOf(evt))
   const raw = score.computeLeagueTable(data.teams, rows, data.fixtures, cfg)
-  const ranked = score.rankTeamRows(raw, rows, cfg)
+
+  // 分组：各小组独立排名（跨组比积分没有意义，见 rankTeamRows 的注释）
+  const groupOf = {}
+  const groupKeys = []
+  for (let i = 0; i < data.teams.length; i++) {
+    const g = data.teams[i].group || ''
+    groupOf[data.teams[i]._id] = g
+    if (g && groupKeys.indexOf(g) < 0) groupKeys.push(g)
+  }
+  groupKeys.sort(function (a, b) { return a.localeCompare(b, 'zh-Hans-CN') })
+  const hasGroups = groupKeys.length > 0
+
+  const ranked = score.rankTeamRows(raw, rows, Object.assign({}, cfg, {
+    groupOf: hasGroups ? groupOf : null,
+  }))
 
   return {
     mode: 'league',
@@ -592,10 +606,13 @@ function buildLeagueBoard (evt, data, rows, liveCount, isOrganizer) {
     matchCount: rows.length,
     liveMatchCount: liveCount,
     teamCount: data.teams.length,
+    hasGroups: hasGroups,
+    groups: groupKeys,
     teams: ranked.map(function (t) {
       return {
         teamId: t.teamId,
         name: t.name,
+        group: hasGroups ? (groupOf[t.teamId] || '') : '',
         rank: t.rank,
         played: t.played,
         won: t.won,

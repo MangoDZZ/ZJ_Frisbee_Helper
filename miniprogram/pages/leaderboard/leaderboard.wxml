@@ -21,6 +21,10 @@
           <text class="rule-label">赛制</text>
           <text>队伍积分制：并列时依次比相互战绩、净胜分、总得分</text>
         </view>
+        <view wx:if="{{groups.length > 0}}" class="rule-item">
+          <text class="rule-label">分组</text>
+          <text>{{groups}} 各小组独立排名</text>
+        </view>
         <view wx:if="{{leagueRulesText}}" class="rule-item">
           <text class="rule-label">计分</text>
           <text>{{leagueRulesText}}</text>
@@ -72,7 +76,10 @@
           <text class="lb-rank {{item.rankClass}}">{{item.rank}}</text>
           <view class="lb-name">
             <text class="strong">{{item.name}}</text>
-            <text class="muted small">{{item.recordText}} · 净胜 {{item.diffText}}</text>
+            <view class="row">
+              <text wx:if="{{item.group}}" class="tag tag-group">{{item.group}}</text>
+              <text class="muted small">{{item.recordText}} · 净胜 {{item.diffText}}</text>
+            </view>
             <text wx:if="{{item.forfeitText}}" class="muted small reset-text">{{item.forfeitText}}</text>
           </view>
           <text class="lg-num">{{item.won}}</text>

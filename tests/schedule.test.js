@@ -99,6 +99,53 @@ eq(sched.buildSchedule(['a', 'a']).error.code, sched.ERR.DUPLICATE_TEAM)
 const withBlank = build(['a', '', 'b'])
 eq(withBlank.length, 1, '空 id 应被忽略')
 
+// ---------------------------------------------------------------- 分组循环
+
+const twoGroups = sched.buildGroupedSchedule([
+  { key: 'A', teamIds: ['a1', 'a2', 'a3'] },
+  { key: 'B', teamIds: ['b1', 'b2', 'b3'] },
+])
+ok(!twoGroups.error, twoGroups.error && twoGroups.error.message)
+// 每组 3 队 → 各 3 场，共 6 场；组内 3 轮
+eq(twoGroups.value.length, 6, '两组各 3 队共 6 场')
+eq(twoGroups.value.filter(function (f) { return f.group === 'A' }).length, 3)
+eq(twoGroups.value.filter(function (f) { return f.group === 'B' }).length, 3)
+assertNoDoubleBooking(twoGroups.value, '两组')
+
+// 组内不能跨组对阵
+twoGroups.value.forEach(function (f) {
+  ok(f.teamAId[0] === f.teamBId[0], '跨组对阵：' + f.teamAId + ' vs ' + f.teamBId)
+})
+
+// 每组内部对阵齐全（3 队 3 对）
+const gPairs = {}
+twoGroups.value.forEach(function (f) { gPairs[pairKey(f.teamAId, f.teamBId)] = true })
+eq(Object.keys(gPairs).length, 6, '每组 3 对，共 6 对')
+
+// 组内轮次从 1 开始（A 组第 1 轮和 B 组第 1 轮各自独立）
+eq(Math.max.apply(null, twoGroups.value.filter(function (f) { return f.group === 'A' })
+  .map(function (f) { return f.round })), 3)
+eq(Math.max.apply(null, twoGroups.value.filter(function (f) { return f.group === 'B' })
+  .map(function (f) { return f.round })), 3)
+
+// 双循环：每组再打一遍
+const doubleGroups = sched.buildGroupedSchedule([
+  { key: 'A', teamIds: ['a1', 'a2'] },
+  { key: 'B', teamIds: ['b1', 'b2'] },
+], { format: 'double' })
+eq(doubleGroups.value.length, 4, '每组 2 队双循环 2 场，共 4 场')
+
+// 分组校验
+eq(sched.buildGroupedSchedule([]).error.code, sched.ERR.NOT_ENOUGH_TEAMS)
+eq(sched.buildGroupedSchedule([{ key: 'A', teamIds: ['a1'] }]).error.code,
+  sched.ERR.GROUP_TOO_SMALL, '1 支队伍的小组打不了')
+eq(sched.buildGroupedSchedule([{ key: '', teamIds: ['a', 'b'] }]).error.code,
+  sched.ERR.INVALID_GROUP, '组名不能为空')
+eq(sched.buildGroupedSchedule([
+  { key: 'A', teamIds: ['x', 'y'] },
+  { key: 'B', teamIds: ['x', 'z'] },
+]).error.code, sched.ERR.DUPLICATE_TEAM, '同一支队不能跨组')
+
 // ---------------------------------------------------------------- 可复现
 
 const r1 = build(['x', 'y', 'z'])

@@ -518,6 +518,10 @@ function computeLeagueTable (teams, matchList, fixtures, opts) {
  * 用全联赛总分比较会让"欺负弱队刷净胜球"变成最优策略。
  *
  * 四项完全相同则并列同名次——不给它硬造一个先后，否则名次会随队伍 id 变。
+ *
+ * 分组赛（v1.2.1）：传 opts.groupOf（teamId → 组名）时**各小组独立排名**，
+ * 名次在每个组内从 1 开始。跨组比积分没有意义——不同组的对手不同，
+ * A 组第一和 B 组第一哪个更强只能靠淘汰赛回答，不该由这张表决定。
  */
 function rankTeamRows (rows, matchList, opts) {
   const o = opts || {}
@@ -525,46 +529,70 @@ function rankTeamRows (rows, matchList, opts) {
   const draw = num(o.pointsDraw, 1)
   const loss = num(o.pointsLoss, 0)
   const played = asArray(matchList)
+  const groupOf = o.groupOf && typeof o.groupOf === 'object' ? o.groupOf : null
 
   const base = asArray(rows).slice()
-  base.sort(function (a, b) { return b.points - a.points })
-
-  const out = []
-  let i = 0
-  while (i < base.length) {
-    let j = i
-    while (j < base.length && base[j].points === base[i].points) j++
-    const group = base.slice(i, j)
-
-    const withH2h = group.map(function (r) {
-      return Object.assign({}, r, {
-        h2h: group.length > 1
-          ? headToHeadPoints(r.teamId, group.map(function (x) { return x.teamId }),
-            played, { win: win, draw: draw, loss: loss })
-          : 0,
-      })
-    })
-    withH2h.sort(function (a, b) {
-      if (b.h2h !== a.h2h) return b.h2h - a.h2h
-      if (b.diff !== a.diff) return b.diff - a.diff
-      if (b.scoreFor !== a.scoreFor) return b.scoreFor - a.scoreFor
-      return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN')
-    })
-    for (let k = 0; k < withH2h.length; k++) out.push(withH2h[k])
-    i = j
+  // 分组时先按组切片，否则同分的两组队伍会被拉进同一个并列组互相比相互战绩
+  let buckets = []
+  if (groupOf) {
+    const byKey = {}
+    for (let i = 0; i < base.length; i++) {
+      const key = groupOf[base[i].teamId] || ''
+      if (!byKey[key]) {
+        byKey[key] = []
+        buckets.push(key)
+      }
+      byKey[key].push(base[i])
+    }
+    buckets.sort(function (a, b) { return String(a).localeCompare(String(b), 'zh-Hans-CN') })
+    buckets = buckets.map(function (k) { return byKey[k] })
+  } else {
+    buckets.push(base)
   }
 
-  let rank = 0
-  let prevKey = null
-  for (let k = 0; k < out.length; k++) {
-    const r = out[k]
-    r.diff = r.scoreFor - r.scoreAgainst
-    const key = [r.points, r.h2h, r.diff, r.scoreFor].join('|')
-    if (key !== prevKey) {
-      rank = k + 1
-      prevKey = key
+  const out = []
+  for (let b = 0; b < buckets.length; b++) {
+    const group = buckets[b]
+    group.sort(function (a, c) { return c.points - a.points })
+
+    const ranked = []
+    let i = 0
+    while (i < group.length) {
+      let j = i
+      while (j < group.length && group[j].points === group[i].points) j++
+      const tie = group.slice(i, j)
+
+      const withH2h = tie.map(function (r) {
+        return Object.assign({}, r, {
+          h2h: tie.length > 1
+            ? headToHeadPoints(r.teamId, tie.map(function (x) { return x.teamId }),
+              played, { win: win, draw: draw, loss: loss })
+            : 0,
+        })
+      })
+      withH2h.sort(function (a, c) {
+        if (c.h2h !== a.h2h) return c.h2h - a.h2h
+        if (c.diff !== a.diff) return c.diff - a.diff
+        if (c.scoreFor !== a.scoreFor) return c.scoreFor - a.scoreFor
+        return String(a.name).localeCompare(String(c.name), 'zh-Hans-CN')
+      })
+      for (let k = 0; k < withH2h.length; k++) ranked.push(withH2h[k])
+      i = j
     }
-    r.rank = rank
+
+    let rank = 0
+    let prevKey = null
+    for (let k = 0; k < ranked.length; k++) {
+      const r = ranked[k]
+      r.diff = r.scoreFor - r.scoreAgainst
+      const key = [r.points, r.h2h, r.diff, r.scoreFor].join('|')
+      if (key !== prevKey) {
+        rank = k + 1
+        prevKey = key
+      }
+      r.rank = rank
+      out.push(r)
+    }
   }
   return out
 }

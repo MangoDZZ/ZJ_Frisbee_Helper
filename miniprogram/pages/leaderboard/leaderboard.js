@@ -19,6 +19,8 @@ Page({
     hasDivision: false,
     matchCount: 0,
     teamCount: 0,
+    // 分组赛：每个小组独立排名，所以要单独给出一列组名，否则会被误读成总排名
+    groups: [],
     leagueTeams: [],
     leagueRulesText: '',
     teams: [],
@@ -69,11 +71,13 @@ Page({
           hasDivision: !!d.hasDivision,
           matchCount: d.matchCount || 0,
           teamCount: d.teamCount || 0,
+          groups: d.groups || [],
           leagueTeams: (d.teams || []).map(function (t) {
             return Object.assign({}, t, {
               diffText: (t.diff > 0 ? '+' : '') + t.diff,
               recordText: t.played + ' 场 ' + t.won + ' 胜 ' + t.drawn + ' 平 ' + t.lost + ' 负',
               forfeitText: t.forfeitCount > 0 ? '弃权 ' + t.forfeitCount + ' 场' : '',
+              // 组内名次：前三的高亮只看组内，跨组比名次没有意义
               rankClass: t.rank <= 3 && t.played > 0 ? 'rank-top rank-' + t.rank : '',
             })
           }),

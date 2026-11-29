@@ -45,6 +45,10 @@ const MAX_TEAM_NAME = 20
 const MAX_DEPT_PER_TEAM = 3
 const MAX_REQUESTS = 300
 const MIN_TEAMS_TO_SCHEDULE = 2
+/** 小组名只用来分栏（A / B / 甲 / 乙），不需要长。 */
+const MAX_GROUP_NAME = 4
+const MAX_GROUPS = 16
+const MIN_TEAMS_PER_GROUP = 2
 
 /**
  * 联赛不采集水平（needsLevel 对联赛返回 false），但 signups 里这个字段 everywhere
@@ -158,6 +162,8 @@ function teamView (t, roster, opts) {
     name: t.name,
     departmentKeys: t.departmentKeys || [],
     status: t.status,
+    // 分组名（'' = 未分组）。只是一个标签，赛程生成时按它分栏
+    group: t.group || '',
     memberCount: members.length,
     captainName: captain ? captain.name : '',
     isCaptain: !!o.isCaptain,
@@ -300,6 +306,17 @@ const actions = {
     }).length
     const hasFixtures = (await leagueFixtures.where({ eventId: evt._id }).limit(1).count()).total > 0
 
+    // 分组概览：页面要显示"分了几个组、还有几支没分"，以及生成赛程时该走哪条路
+    const groupKeys = []
+    let ungroupedCount = 0
+    for (let i = 0; i < list.length; i++) {
+      const st = list[i].status
+      if (st !== 'approved' && st !== 'locked') continue
+      if (!list[i].group) ungroupedCount++
+      else if (groupKeys.indexOf(list[i].group) < 0) groupKeys.push(list[i].group)
+    }
+    groupKeys.sort(function (a, b) { return a.localeCompare(b, 'zh-Hans-CN') })
+
     return ok({
       eventName: evt.name,
       eventType: eventConfig.typeOf(evt),
@@ -311,6 +328,8 @@ const actions = {
       canCreateTeam: !mine && evt.status === 'open' && !hasFixtures,
       signupOpen: evt.status === 'open',
       hasFixtures: hasFixtures,
+      groups: groupKeys,
+      ungroupedCount: ungroupedCount,
       list: list,
     })
   },
@@ -630,6 +649,133 @@ const actions = {
     return ok({ locked: accepted.length })
   },
 
+  /**
+   * 取消锁定。让队伍可以继续增减队员、组织者可以继续审核。
+   *
+   * **有比赛记录时不允许**：锁定保证的是"记录在案的队伍就是当时那批人"，
+   * 打完再解锁改名单，历史比赛里就会出现一支当时还缺人的队伍。
+   * 只生成了赛程还没开打时允许解锁——那种情况下组织者本来就要重排赛程。
+   */
+  async unlockLeagueTeams (d, r) {
+    const e = await loadLeagueEvent(d.eventId)
+    if (e.error) return e.error
+    const evt = e.value
+    const forbidden = requireManage(evt, r)
+    if (forbidden) return forbidden
+
+    const played = await matches.where({ eventId: evt._id }).limit(1).count()
+    if (played.total > 0) {
+      return err('MATCHES_EXIST',
+        '联赛已经录入了比赛记录，不能取消锁定：那会让"当时上场的队伍"和"现在名单里的队伍"对不上。' +
+        '要改名单请先删掉全部比赛记录',
+        { matchCount: played.total })
+    }
+
+    const all = await loadTeamsOf(evt._id)
+    const locked = all.filter(function (t) { return t.status === 'locked' })
+    if (locked.length === 0) return ok({ unlocked: 0 })
+
+    for (let i = 0; i < locked.length; i++) {
+      await leagueTeams.doc(locked[i]._id).update({
+        data: { status: 'approved', updateTime: Date.now() },
+      })
+    }
+    return ok({ unlocked: locked.length })
+  },
+
+  /**
+   * 手动设置小组。一次提交整份分组（覆盖式），和约束、随机事件池一个路子：
+   * 增量改会留下"一半新一半旧"的分组，而分组没有版本可以回溯。
+   *
+   * 规则：
+   *  - 传空数组 = 清空分组，回到全体单循环
+   *  - 只接受**通过审核 / 已锁定**的队伍，否则会被赛程生成静默跳过
+   *  - 一支队伍只能在一个组里
+   *  - 组名 1-4 个字，最多 16 个组
+   *
+   * 这里**不**要求每组至少 2 支队伍：分组是边想边调的，允许先建个空组/单人组，
+   * 到生成赛程时才严格校验（那时必须每组 ≥2，否则那组的比赛一场也排不出来）。
+   */
+  async setTeamGroups (d, r) {
+    const e = await loadLeagueEvent(d.eventId)
+    if (e.error) return e.error
+    const evt = e.value
+    const forbidden = requireManage(evt, r)
+    if (forbidden) return forbidden
+
+    const teams = await loadTeamsOf(evt._id)
+    const eligible = {}
+    for (let i = 0; i < teams.length; i++) {
+      if (teams[i].status === 'approved' || teams[i].status === 'locked') {
+        eligible[teams[i]._id] = teams[i]
+      }
+    }
+
+    const raw = Array.isArray(d.groups) ? d.groups : []
+    if (raw.length > MAX_GROUPS) {
+      return err('INVALID_INPUT', '最多 ' + MAX_GROUPS + ' 个小组')
+    }
+
+    const clean = []
+    const seenGroup = {}
+    const seenTeam = {}
+    for (let i = 0; i < raw.length; i++) {
+      const g = raw[i] || {}
+      const key = trimStr(g.key)
+      if (!key) return err('INVALID_INPUT', '第 ' + (i + 1) + ' 个小组缺少名称')
+      if (key.length > MAX_GROUP_NAME) {
+        return err('INVALID_INPUT', '小组名称不要超过 ' + MAX_GROUP_NAME + ' 个字：' + key)
+      }
+      if (seenGroup[key]) return err('DUPLICATE_GROUP_NAME', '小组名称重复：' + key)
+      seenGroup[key] = true
+
+      const ids = Array.isArray(g.teamIds) ? g.teamIds : []
+      const members = []
+      for (let j = 0; j < ids.length; j++) {
+        const id = trimStr(ids[j])
+        if (!id) continue
+        if (!eligible[id]) {
+          return err('INVALID_INPUT',
+            '「' + key + '」组里包含了不存在或还没通过审核的队伍',
+            { teamId: id, group: key })
+        }
+        if (seenTeam[id]) {
+          return err('DUPLICATE_TEAM_GROUP',
+            '「' + eligible[id].name + '」同时出现在「' + seenTeam[id] + '」和「' + key + '」组',
+            { teamId: id })
+        }
+        seenTeam[id] = key
+        members.push(id)
+      }
+      clean.push({ key: key, teamIds: members })
+    }
+
+    // 覆盖式写入：先把"当前有分组"的队伍清空，再按提交结果写回。
+    // 不这样做的话，某支队伍从 A 组"移除"就永远清不掉它身上的 A。
+    for (let i = 0; i < teams.length; i++) {
+      if (!teams[i].group) continue
+      await leagueTeams.doc(teams[i]._id).update({
+        data: { group: _.set(''), updateTime: Date.now() },
+      })
+    }
+    const now = Date.now()
+    for (let i = 0; i < clean.length; i++) {
+      for (let j = 0; j < clean[i].teamIds.length; j++) {
+        await leagueTeams.doc(clean[i].teamIds[j]).update({
+          data: { group: clean[i].key, updateTime: now },
+        })
+      }
+    }
+
+    const ungrouped = Object.keys(eligible).filter(function (id) { return !seenTeam[id] })
+    return ok({
+      groups: clean.map(function (g) {
+        return { key: g.key, teamCount: g.teamIds.length }
+      }),
+      ungroupedCount: ungrouped.length,
+    })
+  },
+
   // ---------------------------------------------------------------- 入队
 
   /** 申请入队。**不占名额**——只有队长批准后才真正成为队员。 */
@@ -936,12 +1082,17 @@ const actions = {
     }
 
     const list = fixtures.slice().sort(function (a, b) {
+      // 分组赛程的"轮次"是组内独立的，所以先按组再按轮，否则两组的第一轮会混在一起
+      const ga = a.group || ''
+      const gb = b.group || ''
+      if (ga !== gb) return ga.localeCompare(gb, 'zh-Hans-CN')
       if (a.round !== b.round) return a.round - b.round
       return (a.seq || 0) - (b.seq || 0)
     }).map(function (f) {
       const m = byFixture[f._id]
       return {
         _id: f._id,
+        group: f.group || '',
         round: f.round,
         seq: f.seq,
         teamAId: f.teamAId,
@@ -963,6 +1114,15 @@ const actions = {
     })
 
     const locked = teams.filter(function (t) { return t.status === 'locked' })
+    const groupKeys = []
+    for (let i = 0; i < teams.length; i++) {
+      const st = teams[i].status
+      if (st !== 'approved' && st !== 'locked') continue
+      const g = teams[i].group || ''
+      if (g && groupKeys.indexOf(g) < 0) groupKeys.push(g)
+    }
+    groupKeys.sort(function (a, b) { return a.localeCompare(b, 'zh-Hans-CN') })
+
     return ok({
       eventName: evt.name,
       eventType: eventConfig.typeOf(evt),
@@ -970,9 +1130,12 @@ const actions = {
       config: cfg,
       teams: teams.filter(function (t) {
         return t.status === 'approved' || t.status === 'locked'
-      }).map(function (t) { return { _id: t._id, name: t.name } }),
+      }).map(function (t) { return { _id: t._id, name: t.name, group: t.group || '' } }),
       lockedTeamCount: locked.length,
       hasFixtures: list.length > 0,
+      // 已录入战绩的场次。重新生成赛程的前提是它必须为 0（见 generateFixtures）
+      recordedCount: matchRows.length,
+      groups: groupKeys,
       list: list,
     })
   },
@@ -998,14 +1161,49 @@ const actions = {
 
     const teams = await loadTeamsOf(evt._id)
     const accepted = teams.filter(function (t) { return t.status === 'approved' || t.status === 'locked' })
+
+    // 分组有两种合法状态：一组都没分（全体单循环），或者**全部分好**。
+    // 一半分一半没分是说不通的——没分的那几支队要么该在某组里、要么本就该单独成组，
+    // 系统替组织者猜哪个都是错的。
+    const grouped = accepted.filter(function (t) { return !!t.group })
+    if (grouped.length > 0 && grouped.length !== accepted.length) {
+      const missing = accepted.filter(function (t) { return !t.group })
+        .slice(0, 5).map(function (t) { return t.name })
+      return err('GROUPS_INCOMPLETE',
+        '还有 ' + (accepted.length - grouped.length) + ' 支队伍没有分组：' +
+        missing.join('、') + (accepted.length - grouped.length > 5 ? ' 等' : '') +
+        '。要么全部队伍都分组，要么全部不分（打单循环）',
+        { ungroupedCount: accepted.length - grouped.length })
+    }
+
     if (accepted.length < MIN_TEAMS_TO_SCHEDULE) {
       return err('NOT_ENOUGH_TEAMS', '至少要有 2 支审核通过的队伍才能生成赛程')
     }
 
-    const built = schedule.buildSchedule(accepted.map(function (t) { return t._id }), {
-      format: cfg.format,
-    })
-    if (built.error) return err(built.error.code, built.error.message, built.error.detail)
+    let built
+    if (grouped.length > 0) {
+      const byGroup = {}
+      const order = []
+      for (let i = 0; i < accepted.length; i++) {
+        const g = accepted[i].group
+        if (!byGroup[g]) {
+          byGroup[g] = []
+          order.push(g)
+        }
+        byGroup[g].push(accepted[i]._id)
+      }
+      order.sort(function (a, b) { return a.localeCompare(b, 'zh-Hans-CN') })
+      built = schedule.buildGroupedSchedule(order.map(function (k) {
+        return { key: k, teamIds: byGroup[k] }
+      }), { format: cfg.format })
+    } else {
+      built = schedule.buildSchedule(accepted.map(function (t) { return t._id }), {
+        format: cfg.format,
+      })
+    }
+    if (built.error) {
+      return err(built.error.code, built.error.message, built.error.detail)
+    }
 
     // 只清掉"自动生成且还没打过"的场次，手动加赛保留
     const old = await fetchAll(function () {
@@ -1024,6 +1222,8 @@ const actions = {
       await leagueFixtures.add({
         data: {
           eventId: evt._id,
+          // 分组快照：赛程页要按组显示，事后组织者改了分组也不该让既有赛程换组
+          group: f.group || '',
           round: f.round,
           seq: f.seq,
           teamAId: f.teamAId,
@@ -1043,6 +1243,12 @@ const actions = {
     return ok({
       created: built.value.length,
       removed: removed,
+      grouped: grouped.length > 0,
+      groupCount: grouped.length > 0
+        ? built.value.map(function (f) { return f.group }).filter(function (g, i, a) {
+          return a.indexOf(g) === i
+        }).length
+        : 0,
       rounds: built.value.length > 0
         ? Math.max.apply(null, built.value.map(function (f) { return f.round }))
         : 0,

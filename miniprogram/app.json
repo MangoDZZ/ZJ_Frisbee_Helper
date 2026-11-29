@@ -12,6 +12,7 @@
     "pages/league/league",
     "pages/league-team/league-team",
     "pages/league-team-edit/league-team-edit",
+    "pages/league-groups/league-groups",
     "pages/league-fixture/league-fixture",
     "pages/matches/matches",
     "pages/match-edit/match-edit",

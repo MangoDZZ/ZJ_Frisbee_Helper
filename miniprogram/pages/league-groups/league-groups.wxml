@@ -1,0 +1,55 @@
+<view class="page">
+  <view wx:if="{{failMessage}}" class="banner banner-error">{{failMessage}}</view>
+  <view wx:if="{{loading}}" class="empty">加载中…</view>
+
+  <block wx:elif="{{!failMessage}}">
+    <view class="card">
+      <view class="card-title">{{eventName}}</view>
+      <view class="field-hint">
+        分组后按小组内部单/双循环排赛程，小组之间不打。不分组就是全体打一个大循环。
+      </view>
+      <view wx:if="{{warningText}}" class="banner banner-warn gap">{{warningText}}</view>
+    </view>
+
+    <view class="card">
+      <view class="row-between">
+        <text class="card-title">小组</text>
+        <text class="link" bindtap="addGroup">＋ 新建小组</text>
+      </view>
+      <view wx:if="{{groups.length === 0}}" class="field-hint">
+        还没有小组。点右上角新建，然后给每支队伍选一个组。
+      </view>
+      <view class="chip-wrap gap">
+        <view wx:for="{{groups}}" wx:key="*this" class="group-chip"
+              data-key="{{item}}" bindtap="removeGroup">
+          {{item}} · {{counts[item] || 0}} 支 ✕
+        </view>
+      </view>
+    </view>
+
+    <view wx:for="{{teams}}" wx:key="_id" class="card">
+      <view class="row-between">
+        <text class="card-title">{{item.name}}</text>
+        <text class="muted small">{{item.group ? item.group + ' 组' : '未分组'}}</text>
+      </view>
+      <view class="chip-wrap gap">
+        <view class="pick-chip {{item.group === '' ? 'pick-on' : ''}}"
+              data-index="{{index}}" data-key="" bindtap="pickGroup">未分组</view>
+        <view wx:for="{{groups}}" wx:for-item="g" wx:key="*this"
+              class="pick-chip {{item.group === g ? 'pick-on' : ''}}"
+              data-index="{{index}}" data-key="{{g}}" bindtap="pickGroup">{{g}}</view>
+      </view>
+    </view>
+
+    <view wx:if="{{teams.length === 0}}" class="empty">
+      <view class="empty-title">还没有审核通过的队伍</view>
+      <view class="small">先审核队伍，再回来分组</view>
+    </view>
+
+    <view class="footer-spacer"></view>
+  </block>
+</view>
+
+<view wx:if="{{!loading && !failMessage}}" class="footer-bar">
+  <button class="btn" bindtap="save" disabled="{{saving}}">保存分组</button>
+</view>

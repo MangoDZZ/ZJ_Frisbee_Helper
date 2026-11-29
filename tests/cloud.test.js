@@ -3733,6 +3733,139 @@ add('联赛：参与者（非组织者）能看积分榜与得分助攻榜', asy
   eq(row.goals, 2, '射手榜要能看到')
 })
 
+add('联赛：分组后组内循环，小组独立排名', async function () {
+  // 4 支队伍分两组，每组 2 队
+  const ctx = await setupLeague([2, 2, 2, 2])
+  const t = ctx.teams
+
+  // 先清掉生成好的大循环赛程（没有比赛记录，可以重排）
+  await expectOk(as(OWNER, hatLeague, 'setTeamGroups', {
+    eventId: ctx.eventId,
+    groups: [
+      { key: 'A', teamIds: [t[0].id, t[1].id] },
+      { key: 'B', teamIds: [t[2].id, t[3].id] },
+    ],
+  }), '设置分组')
+
+  await expectOk(as(OWNER, hatLeague, 'generateFixtures', { eventId: ctx.eventId }), '重新生成赛程')
+  const fx = await expectOk(as(OWNER, hatLeague, 'listFixtures', { eventId: ctx.eventId }))
+  eq(fx.list.length, 2, '四队分两组，每组一场')
+  eq(JSON.stringify(fx.groups), '["A","B"]')
+  const groups = fx.list.map(function (f) { return f.group }).sort()
+  eq(JSON.stringify(groups), '["A","B"]', '两场分属两组')
+  fx.list.forEach(function (f) {
+    const pair = [f.teamAId, f.teamBId].sort().join('|')
+    const expected = f.group === 'A'
+      ? [t[0].id, t[1].id].sort().join('|')
+      : [t[2].id, t[3].id].sort().join('|')
+    eq(pair, expected, '不能跨组对阵')
+  })
+
+  // 组内各自打一场，两组的胜者名次都该是 1（组内独立排名）
+  for (let i = 0; i < fx.list.length; i++) {
+    const f = fx.list[i]
+    const a = ctx.teams.filter(function (x) { return x.id === f.teamAId })[0]
+    const b = ctx.teams.filter(function (x) { return x.id === f.teamBId })[0]
+    await expectOk(as(OWNER, hatMatch, 'saveMatch', {
+      fixtureId: f._id,
+      participantsA: a.members, participantsB: b.members,
+      scoreA: 13, scoreB: 5, status: 'finished',
+    }))
+  }
+
+  const board = await expectOk(as(OWNER, hatMatch, 'leaderboard', { eventId: ctx.eventId }))
+  eq(board.mode, 'league')
+  eq(board.hasGroups, true)
+  eq(JSON.stringify(board.groups), '["A","B"]')
+  const aWinner = board.teams.filter(function (x) { return x.group === 'A' && x.won === 1 })[0]
+  const bWinner = board.teams.filter(function (x) { return x.group === 'B' && x.won === 1 })[0]
+  eq(aWinner.rank, 1, 'A 组胜者是 A 组第 1')
+  eq(bWinner.rank, 1, 'B 组胜者也是组内第 1——跨组不比积分')
+})
+
+add('联赛：分组不完整时拒绝生成赛程（要么全分，要么全不分）', async function () {
+  const ctx = await setupLeague([2, 2, 2])
+  await expectOk(as(OWNER, hatLeague, 'setTeamGroups', {
+    eventId: ctx.eventId,
+    groups: [{ key: 'A', teamIds: [ctx.teams[0].id, ctx.teams[1].id] }],
+  }))
+  const e = await expectErr(as(OWNER, hatLeague, 'generateFixtures', { eventId: ctx.eventId }),
+    'GROUPS_INCOMPLETE', '第三支队没分组')
+  ok(e.detail.ungroupedCount === 1)
+})
+
+add('联赛：分组时不许同一支队跨组、不许用未审核的队伍', async function () {
+  const ctx = await setupLeague([2, 2])
+  const a = ctx.teams[0].id
+  const b = ctx.teams[1].id
+  await expectErr(as(OWNER, hatLeague, 'setTeamGroups', {
+    eventId: ctx.eventId,
+    groups: [{ key: 'A', teamIds: [a, b] }, { key: 'B', teamIds: [a] }],
+  }), 'DUPLICATE_TEAM_GROUP', '一支队不能进两个组')
+
+  await expectErr(as(OWNER, hatLeague, 'setTeamGroups', {
+    eventId: ctx.eventId,
+    groups: [{ key: 'A', teamIds: [a, 'no-such-team'] }],
+  }), 'INVALID_INPUT', '不存在的队伍')
+
+  // 清空分组：传空数组
+  const cleared = await expectOk(as(OWNER, hatLeague, 'setTeamGroups', {
+    eventId: ctx.eventId, groups: [],
+  }))
+  eq(cleared.groups.length, 0)
+  const list = await expectOk(as(OWNER, hatLeague, 'listLeagueTeams', { eventId: ctx.eventId }))
+  list.list.forEach(function (t) { eq(t.group, '', '清空后不带组名') })
+})
+
+add('联赛：取消锁定——没比赛记录时允许，有比赛记录时拒绝', async function () {
+  const ctx = await setupLeague([2, 2], { leagueConfig: { teamCap: 4 } })
+  const evt = mock.get('events', ctx.eventId)
+  ok(evt)
+  // setupLeague 已经锁定过
+  const locked = mock.all('leagueTeams').filter(function (t) { return t.status === 'locked' })
+  eq(locked.length, 2, '两支队伍都已锁定')
+
+  const r = await expectOk(as(OWNER, hatLeague, 'unlockLeagueTeams', { eventId: ctx.eventId }))
+  eq(r.unlocked, 2)
+  const after = mock.all('leagueTeams').filter(function (t) { return t.status === 'approved' })
+  eq(after.length, 2, '解除锁定后回到已通过（仍可参赛）')
+
+  // 解锁后可以继续加人/建队
+  mock.setOpenid('player-late')
+  const lateTeam = await expectOk(as('player-late', hatLeague, 'createLeagueTeam', {
+    eventId: ctx.eventId, teamName: '迟到队', name: '迟到', gender: 'M',
+    className: 'x', studentId: 'late',
+  }), '解锁后才能再建队')
+
+  // 重新锁定并打一场，之后就不许解锁了。迟到队是奇数里的第 3 支，
+  // 直接审核掉，让赛程能重新生成
+  await expectOk(as(OWNER, hatLeague, 'approveLeagueTeam', { teamId: lateTeam._id }))
+  await expectOk(as(OWNER, hatLeague, 'lockLeagueTeams', { eventId: ctx.eventId }))
+  const fx = await expectOk(as(OWNER, hatLeague, 'listFixtures', { eventId: ctx.eventId }))
+  const f = fx.list[0]
+  const a = ctx.teams.filter(function (x) { return x.id === f.teamAId })[0] ||
+    ctx.teams[0]
+  const b = ctx.teams.filter(function (x) { return x.id === f.teamBId })[0] ||
+    ctx.teams[1]
+  await expectOk(as(OWNER, hatMatch, 'saveMatch', {
+    fixtureId: f._id,
+    participantsA: a.members, participantsB: b.members,
+    scoreA: 13, scoreB: 7, status: 'finished',
+  }))
+  await expectErr(as(OWNER, hatLeague, 'unlockLeagueTeams', { eventId: ctx.eventId }),
+    'MATCHES_EXIST', '录过比赛就不许解锁')
+})
+
+add('联赛：只有组织者能设置分组与解除锁定', async function () {
+  const ctx = await setupLeague([2, 2])
+  mock.setOpenid('player-1')
+  await expectErr(as('player-1', hatLeague, 'setTeamGroups', {
+    eventId: ctx.eventId, groups: [],
+  }), 'FORBIDDEN')
+  await expectErr(as('player-1', hatLeague, 'unlockLeagueTeams', { eventId: ctx.eventId }),
+    'FORBIDDEN')
+})
+
   // ---------------------------------------------------------------- 运行
 
   ; (async function run() {

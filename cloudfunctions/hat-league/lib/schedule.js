@@ -14,6 +14,8 @@
 const ERR = {
   NOT_ENOUGH_TEAMS: 'NOT_ENOUGH_TEAMS',
   DUPLICATE_TEAM: 'DUPLICATE_TEAM',
+  INVALID_GROUP: 'INVALID_GROUP',
+  GROUP_TOO_SMALL: 'GROUP_TOO_SMALL',
 }
 
 function fail (code, message, detail) {
@@ -113,8 +115,65 @@ function teamsInSchedule (fixtures) {
   return out
 }
 
+/**
+ * 分组循环：每个小组内部各排一个（单/双）循环。
+ *
+ * 为什么分组要单独一个函数而不是给 buildSchedule 加参数：分组后**轮次是小组内独立的**，
+ * A 组第 3 轮和 B 组第 3 轮不是同一批队伍，页面上也要分组显示。硬塞进一个数组会让
+ * "第几轮"这件事失去意义。
+ *
+ * 约束：
+ *  - 每个小组至少 2 支队伍（1 支队伍的小组打不了比赛，是无意义的分组）
+ *  - 一支队伍只能出现在一个小组里（调用方负责，这里也会校验）
+ *
+ * @param {Array<{key: string, teamIds: string[]}>} groups
+ * @param {object} [opts] { format: 'single'|'double' }
+ */
+function buildGroupedSchedule (groups, opts) {
+  const list = Array.isArray(groups) ? groups : []
+  const o = opts || {}
+  if (list.length === 0) {
+    return fail(ERR.NOT_ENOUGH_TEAMS, '至少要有一个小组才能生成赛程')
+  }
+
+  const seen = {}
+  const out = []
+  for (let i = 0; i < list.length; i++) {
+    const g = list[i] || {}
+    const key = normalizeIds([g.key])[0] || ''
+    if (!key) return fail(ERR.INVALID_GROUP, '第 ' + (i + 1) + ' 个小组没有名称')
+    const ids = normalizeIds(g.teamIds)
+    if (ids.length < 2) {
+      return fail(ERR.GROUP_TOO_SMALL,
+        '「' + key + '」组只有 ' + ids.length + ' 支队伍，至少需要 2 支', { group: key })
+    }
+    for (let j = 0; j < ids.length; j++) {
+      if (seen[ids[j]]) {
+        return fail(ERR.DUPLICATE_TEAM,
+          '队伍 ' + ids[j] + ' 同时出现在「' + seen[ids[j]] + '」和「' + key + '」组', { id: ids[j] })
+      }
+      seen[ids[j]] = key
+    }
+
+    const built = buildSchedule(ids, { format: o.format })
+    if (built.error) return built
+    for (let j = 0; j < built.value.length; j++) {
+      const f = built.value[j]
+      out.push({
+        group: key,
+        round: f.round,
+        seq: f.seq,
+        teamAId: f.teamAId,
+        teamBId: f.teamBId,
+      })
+    }
+  }
+  return { value: out }
+}
+
 module.exports = {
   ERR: ERR,
   buildSchedule: buildSchedule,
+  buildGroupedSchedule: buildGroupedSchedule,
   teamsInSchedule: teamsInSchedule,
 }

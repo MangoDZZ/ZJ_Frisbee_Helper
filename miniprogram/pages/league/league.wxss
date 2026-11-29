@@ -19,6 +19,14 @@
   box-shadow: inset 0 -4rpx 0 var(--theme);
 }
 
+/* 分组标签：队伍卡、赛程标题、积分榜里共用 */
+.tag-group {
+  margin-right: 8rpx;
+  background: #eef1fb;
+  color: #3b4a86;
+  font-weight: 600;
+}
+
 /* 赛程：每一场一行 */
 .fix-row {
   padding: 16rpx 0;
@@ -87,6 +95,10 @@
   display: flex;
   flex-direction: column;
   font-size: 28rpx;
+}
+.tb-name .row {
+  flex-wrap: wrap;
+  row-gap: 4rpx;
 }
 .tb-num {
   width: 56rpx;

@@ -56,6 +56,9 @@ Page({
     signupOpen: false,
     lockedTeamCount: 0,
     canGenerate: false,
+    groups: [],
+    ungroupedCount: 0,
+    groupText: '',
 
     rounds: [],
     fixtureCount: 0,
@@ -126,7 +129,14 @@ Page({
         canCreateTeam: !!t.canCreateTeam,
         signupOpen: !!t.signupOpen,
         lockedTeamCount: (f && f.lockedTeamCount) || 0,
-        canGenerate: !!t.isOrganizer && (t.teamCount || 0) >= 2 && !(f && f.hasFixtures),
+        // 只要还没录过战绩就可以重新生成赛程——解锁加队伍之后正需要这个
+        canGenerate: !!t.isOrganizer && (t.teamCount || 0) >= 2 &&
+          (f ? (f.recordedCount || 0) === 0 : true),
+        groups: t.groups || [],
+        ungroupedCount: t.ungroupedCount || 0,
+        groupText: (t.groups || []).length > 0
+          ? (t.groups || []).join(' / ') + ' 组'
+          : '',
 
         rounds: groupByRound(f && f.list),
         fixtureCount: (f && f.list ? f.list.length : 0),
@@ -159,6 +169,30 @@ Page({
   createTeam: function () {
     wx.navigateTo({
       url: '/pages/league-team-edit/league-team-edit?eventId=' + this.data.eventId,
+    })
+  },
+
+  setGroups: function () {
+    wx.navigateTo({
+      url: '/pages/league-groups/league-groups?eventId=' + this.data.eventId,
+    })
+  },
+
+  unlock: function () {
+    const that = this
+    wx.showModal({
+      title: '取消锁定',
+      content: '取消后队伍可以继续增减队员，组织者也可以继续审核。' +
+        '已经录入比赛记录时不允许取消。确定吗？',
+      success: function (r) {
+        if (!r.confirm) return
+        api.league('unlockLeagueTeams', { eventId: that.data.eventId }, { loading: '处理中' })
+          .then(function (d) {
+            wx.showToast({ title: d.unlocked ? '已解除 ' + d.unlocked + ' 支' : '本来就没锁定', icon: 'success' })
+            return that.load()
+          })
+          .catch(function () {})
+      },
     })
   },
 
@@ -240,15 +274,25 @@ Page({
   generate: function () {
     const that = this
     const cfg = this.data.config || {}
+    const grouped = this.data.groups.length > 0 && this.data.ungroupedCount === 0
     wx.showModal({
-      title: '生成赛程',
-      content: '按' + (cfg.format === 'double' ? '双循环' : '单循环') + '为 ' +
-        this.data.teamCount + ' 支队伍排赛程。已手动添加的场次会保留。',
+      title: this.data.fixtureCount > 0 ? '重新生成赛程' : '生成赛程',
+      content: grouped
+        ? '按 ' + this.data.groups.join('/') + ' 各组内部' +
+          (cfg.format === 'double' ? '双循环' : '单循环') + '排赛程。' +
+          '已手动添加的场次会保留，自动生成的会被替换。'
+        : '按' + (cfg.format === 'double' ? '双循环' : '单循环') + '为 ' +
+          this.data.teamCount + ' 支队伍排赛程。已手动添加的场次会保留。',
       success: function (r) {
         if (!r.confirm) return
         api.league('generateFixtures', { eventId: that.data.eventId }, { loading: '生成中' })
           .then(function (d) {
-            wx.showToast({ title: '已生成 ' + d.created + ' 场', icon: 'success' })
+            wx.showToast({
+              title: d.grouped
+                ? '已生成 ' + d.groupCount + ' 组共 ' + d.created + ' 场'
+                : '已生成 ' + d.created + ' 场',
+              icon: 'success',
+            })
             that.setData({ tab: 'schedule' })
             return that.load()
           })
@@ -296,16 +340,20 @@ function configTextOf (cfg) {
 
 function groupByRound (list) {
   const rows = list || []
-  const byRound = {}
+  const byKey = {}
+  const order = []
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]
-    if (!byRound[r.round]) byRound[r.round] = []
-    byRound[r.round].push(decorateFixture(r))
+    // 分组赛程的轮次是组内独立的：A 组第 1 轮和 B 组第 1 轮要分开显示，
+    // 否则"第 1 轮"里会混进两组毫不相干的比赛
+    const key = (r.group || '') + '|' + r.round
+    if (!byKey[key]) {
+      byKey[key] = { group: r.group || '', round: r.round, list: [] }
+      order.push(key)
+    }
+    byKey[key].list.push(decorateFixture(r))
   }
-  return Object.keys(byRound).sort(function (a, b) { return Number(a) - Number(b) })
-    .map(function (k) {
-      return { round: Number(k), list: byRound[k] }
-    })
+  return order.map(function (k) { return byKey[k] })
 }
 
 function maxRound (list) {
