@@ -11,7 +11,8 @@
  *  2. WXML 引用的 {{字段}} 在 JS 的 data 里有声明或被 setData 写过
  *  3. app.json 的 pages 列表与实际目录一一对应，四件套文件齐全
  *  4. 页面跳转 URL 指向的页面都在 app.json 里注册过
- *  5. api.event/signup/team 调用的 action 在对应云函数里实现了
+ *  5. 嵌套 wx:for 没有用被内层遮蔽的 index
+ *  6. api.event/signup/team 调用的 action 在对应云函数里实现了
  */
 
 const fs = require('fs')
@@ -144,6 +145,51 @@ registered.forEach(function (p) {
       bad('[' + dir + '] 跳转到未注册的页面 ' + target)
     }
   }
+})
+
+// ---------------------------------------------------------------- 2e. 嵌套 wx:for 的 index 遮蔽
+
+console.log('检查嵌套 wx:for 是否遮蔽了外层的 index')
+// wx:for 默认给两个变量：item 和 index。内层循环没给 wx:for-index 起别名时，
+// 内层的 index 会**盖掉**外层的，于是 data-index="{{index}}" 递出去的可能是内层序号。
+// 真实踩过的坑：分组页外层遍历队伍、内层遍历组名，结果每支队的组按钮递上来的都是
+// 组的序号，点哪支队都在改第一支队——不在编译期报错，只在点下去那一刻错得很隐蔽。
+// 检出后没法判断作者要哪个，只能要求显式起别名（或干脆用 _id 定位）。
+const WXML_TAG = /<(\/?)([A-Za-z][A-Za-z0-9-]*)([^>]*)>/g
+
+function checkIndexShadow (file, rel) {
+  const src = fs.readFileSync(file, 'utf8')
+  const stack = []
+  const re = new RegExp(WXML_TAG.source, 'g')
+  let m
+  while ((m = re.exec(src)) !== null) {
+    const attrs = m[3] || ''
+    if (m[1] === '/') {
+      if (stack.length) stack.pop()
+      continue
+    }
+    if (/\/\s*$/.test(attrs)) continue
+    const idx = /wx:for-index\s*=\s*"([^"]+)"/.exec(attrs)
+    stack.push(/(^|\s)wx:for\s*=/.test(attrs) ? (idx ? idx[1] : 'index') : null)
+    if (!/data-index\s*=\s*"\{\{\s*index\s*\}\}"/.test(attrs)) continue
+    let depth = 0
+    for (let i = 0; i < stack.length; i++) {
+      if (stack[i] === 'index') depth++
+    }
+    if (depth > 1) {
+      bad(rel + ' 的 data-index="{{index}}" 处在 ' + depth +
+        ' 层同名 index 里，外层被内层遮蔽；请给 wx:for-index 起别名，或改用 _id 定位')
+    }
+  }
+}
+
+dirs.forEach(function (d) {
+  const dir = path.join(pagesDir, d)
+  fs.readdirSync(dir).filter(function (f) {
+    return f.endsWith('.wxml')
+  }).forEach(function (f) {
+    checkIndexShadow(path.join(dir, f), d + '/' + f)
+  })
 })
 
 // ---------------------------------------------------------------- 3. 云函数 action

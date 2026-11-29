@@ -27,6 +27,8 @@
       </view>
     </view>
 
+    <!-- 组内互相引用的 key 一律用队伍 _id：外层 wx:for 的 index 会被内层
+         wx:for="{{groups}}" 的同名 index 覆盖，用 index 定位会让"点哪支队都在改第一支队" -->
     <view wx:for="{{teams}}" wx:key="_id" class="card">
       <view class="row-between">
         <text class="card-title">{{item.name}}</text>
@@ -34,10 +36,10 @@
       </view>
       <view class="chip-wrap gap">
         <view class="pick-chip {{item.group === '' ? 'pick-on' : ''}}"
-              data-index="{{index}}" data-key="" bindtap="pickGroup">未分组</view>
+              data-id="{{item._id}}" data-key="" bindtap="pickGroup">未分组</view>
         <view wx:for="{{groups}}" wx:for-item="g" wx:key="*this"
               class="pick-chip {{item.group === g ? 'pick-on' : ''}}"
-              data-index="{{index}}" data-key="{{g}}" bindtap="pickGroup">{{g}}</view>
+              data-id="{{item._id}}" data-key="{{g}}" bindtap="pickGroup">{{g}}</view>
       </view>
     </view>
 

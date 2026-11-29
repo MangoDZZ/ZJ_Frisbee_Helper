@@ -89,11 +89,18 @@ Page({
     })
   },
 
+  /**
+   * 按队伍 _id 定位，不按下标。
+   *
+   * 用下标是踩过的坑：外层 `wx:for="{{teams}}"` 的 `index` 会被内层
+   * `wx:for="{{groups}}"` 的同名 `index` 覆盖，于是每支队的组按钮递上来的都是组的序号，
+   * 表现就是"点哪支队都在改第一支队"。id 不会被嵌套循环遮蔽。
+   */
   pickGroup: function (e) {
-    const index = Number(e.currentTarget.dataset.index)
+    const id = e.currentTarget.dataset.id
     const key = e.currentTarget.dataset.key || ''
-    const teams = this.data.teams.map(function (t, i) {
-      return i === index ? { _id: t._id, name: t.name, group: key } : t
+    const teams = this.data.teams.map(function (t) {
+      return t._id === id ? { _id: t._id, name: t.name, group: key } : t
     })
     this.refresh(teams)
   },
