@@ -219,6 +219,7 @@ Page({
   openFixture: function (e) {
     const id = e.currentTarget.dataset.id
     const status = e.currentTarget.dataset.status
+    const matchId = e.currentTarget.dataset.match
     // 批量删除模式下点一场比赛是"选中它"，不是进记录页
     if (this.data.selectMode) {
       this.togglePick(id)
@@ -229,7 +230,12 @@ Page({
       return
     }
     if (!this.data.isOrganizer) {
-      wx.showToast({ title: '只有组织者可以录战绩', icon: 'none' })
+      // 参与者看只读的逐分记录。还没有战绩的场次没什么可看的，给一句能解释的提示。
+      if (!matchId) {
+        wx.showToast({ title: '这场还没录入战绩', icon: 'none' })
+        return
+      }
+      wx.navigateTo({ url: '/pages/match-report/match-report?matchId=' + matchId })
       return
     }
     wx.navigateTo({ url: '/pages/match-edit/match-edit?fixtureId=' + id })

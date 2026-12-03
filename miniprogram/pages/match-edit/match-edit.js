@@ -242,6 +242,10 @@ Page({
     const idsB = m.participantsB.map(function (p) { return p._id })
     const hasPoints = (m.points || []).length > 0
     this.setData({
+      // 回填时必须把 id 一起写进来。漏了这一步，从"已有记录的场次"进来再保存会走
+      // **新建**分支，服务端发现这条赛程已经有记录就报"已经录过战绩了"——
+      // 而刷新重进还是漏同一个字段，于是怎么刷都解不开（v1.2.3 修的正是这个）。
+      matchId: m._id,
       teamAIndex: m.teamAIndex,
       teamBIndex: m.teamBIndex,
       teamAName: m.teamAName,
@@ -831,6 +835,7 @@ Page({
         const id = (res && res._id) || d.matchId
         // 暂存后 id 就固定下来了，再存是更新同一条，不会多出一场
         that.setData({ submitting: false, matchId: id })
+        that._conflict = null
         if (!final) {
           that.setData({ autoSaveText: '已保存', autoSaveFailed: false })
           wx.showToast({ title: '已暂存，可以继续记分', icon: 'success' })
@@ -843,9 +848,54 @@ Page({
         wx.showToast({ title: '比赛已结束', icon: 'success' })
         setTimeout(function () { wx.navigateBack() }, 700)
       })
-      .catch(function () {
+      .catch(function (e) {
         that.setData({ submitting: false })
+        that.handleConflict(e)
       })
+  },
+
+  /**
+   * 保存时服务端说"这条赛程已经有记录了"。
+   *
+   * 正常情况下不该出现：回填时会把 matchId 带上，之后每次保存都是更新同一条。
+   * 真正会同屏记分的场合只有一个——两台手机同时开同一场，各自建了一条。
+   * 这时**不能**默默覆盖对方的记录（会丢分），只能让人选：要么放弃本页继续用那条，
+   * 要么按取消回去自己处理。所以这里弹一个说明清楚的窗，而不是丢一句红字了事。
+   */
+  handleConflict: function (e) {
+    const that = this
+    const d = this.data
+    const detail = (e && e.detail) || {}
+    if (!e || e.code !== 'CONFLICT' || !detail.matchId) return false
+    wx.showModal({
+      title: '这场已经有记录了',
+      content: '这场比赛已经有一条记录（已记 ' + (detail.pointCount || 0) + ' 分），' +
+        '本页记的 ' + d.points.length + ' 分还没写进去。\n' +
+        '重新载入那条记录继续记吗？本页的分数会丢弃。',
+      confirmText: '重新载入',
+      success: function (r) {
+        if (!r.confirm) return
+        that.reloadExistingMatch(detail.matchId)
+      },
+    })
+    return true
+  },
+
+  /**
+   * 换成"服务端那条记录"继续记：重新拉一次上下文再回填。
+   *
+   * 用重载而不是 wx.redirectTo 到自己：同一个页面 redirect 的时序在小程序里不稳，
+   * 而且重载能复用已有的 loadLeague / loadMatches，逻辑只有一份。
+   */
+  reloadExistingMatch: function (matchId) {
+    const that = this
+    this.setData({ matchId: matchId })
+    if (this.data.isLeague) {
+      return this.loadLeague(this.data.fixtureId).then(function () {
+        if (that.data.matchId !== matchId) that.prefill(matchId)
+      })
+    }
+    return this.loadMatches().then(function () { return that.prefill(matchId) })
   },
 
   saveLive: function () { this.submit(false) },
@@ -955,14 +1005,21 @@ Page({
             autoSaveFailed: false,
           })
           that._saved = true
+          that._conflict = null
           that.startTicking()
         })
-        .catch(function () {
+        .catch(function (e) {
           // 不弹 toast：现场正在记分，弹窗会挡住操作。改成可点的状态提示。
           // _dirty 保持为 true：这些分确实还没进库；但下面不能立刻重试，
           // 否则网络断了会变成一个死循环，一直往服务端打请求。
           that._dirty = true
-          that.setData({ autoSaveText: '未保存，点此重试', autoSaveFailed: true })
+          that._conflict = e && e.code === 'CONFLICT' ? e : null
+          that.setData({
+            // 这条赛程已经另有一条记录时不装成"网络没存上"：重试多少次都存不进去，
+            // 得让记分员去处理冲突（点一下提示或按保存会弹出说明）
+            autoSaveText: that._conflict ? '这场已有另一条记录，点此查看' : '未保存，点此重试',
+            autoSaveFailed: true,
+          })
         })
         .then(function () {
           that._saving = null
@@ -977,6 +1034,8 @@ Page({
 
   retryAutoSave: function () {
     if (!this.data.autoSaveFailed) return
+    // 冲突不是"再试一次就好"的失败：先把选择摆出来，别让人白点
+    if (this._conflict && this.handleConflict(this._conflict)) return
     this.autoSave()
   },
 

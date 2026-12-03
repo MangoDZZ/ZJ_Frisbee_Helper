@@ -9,12 +9,12 @@
         <text class="card-title">{{event.name}}</text>
         <text class="tag tag-{{event.status}}">{{statusText}}</text>
       </view>
-      <view class="card-meta">{{summary}} · 上限 {{event.capacity}} 人 · 分 {{event.teamCount}} 队</view>
+      <view class="card-meta">{{summary}} · 上限 {{event.capacity}} 人{{isLeague ? '' : ' · 分 ' + event.teamCount + ' 队'}}</view>
       <view wx:if="{{!isOwner}}" class="field-hint gap">
         这场活动不是你创建的，你以组织者或管理员身份管理它。
       </view>
 
-      <view class="bars gap">
+      <view wx:if="{{!isLeague}}" class="bars gap">
         <view wx:for="{{levelBars}}" wx:key="level" class="bar-row">
           <text class="bar-label">{{item.level}} 级</text>
           <view class="bar-track">
@@ -32,8 +32,8 @@
       </view>
     </view>
 
-    <!-- 测试数据：人不够时用来试分队，仅管理员可见 -->
-    <view wx:if="{{isAdmin}}" class="card test-card">
+    <!-- 测试数据：人不够时用来试分队，仅管理员可见（联赛不分队，不需要） -->
+    <view wx:if="{{isAdmin && !isLeague}}" class="card test-card">
       <view class="row-between">
         <text class="card-title">测试数据</text>
         <text class="tag">仅管理员可见</text>
@@ -53,8 +53,9 @@
     </view>
 
     <!-- 外部名单导入。任何状态下都能导入：它只往活动名单里加人，
-         不会让已有赛事的检录/分队/比赛记录失效。 -->
-    <view class="card import-card">
+         不会让已有赛事的检录/分队/比赛记录失效。
+         联赛不开放：导入的人没有队伍，而联赛的参赛单位是队伍，导进来只会是一堆"无处安放"的人。 -->
+    <view wx:if="{{!isLeague}}" class="card import-card">
       <view class="row-between">
         <text class="card-title">导入名单</text>
         <text class="tag">活动层</text>
@@ -67,8 +68,8 @@
       </button>
     </view>
 
-    <!-- 分队约束 -->
-    <view class="card">
+    <!-- 分队约束：只属于现场随机分队那一套，联赛不适用 -->
+    <view wx:if="{{!isLeague}}" class="card">
       <view class="card-title">分队约束</view>
       <view class="field-hint">同队用于情侣、车友；拆开用于水平过高的老搭档</view>
 
@@ -110,7 +111,8 @@
     <view class="card">
       <view class="row-between">
         <text class="card-title">报名名单</text>
-        <text class="muted small">点一行可改水平</text>
+        <!-- 联赛不采集水平，这一行点开也没有可改的东西，索性不提示 -->
+        <text wx:if="{{!isLeague}}" class="muted small">点一行可改水平</text>
       </view>
       <view wx:if="{{roster.length === 0}}" class="muted small gap">还没有人报名</view>
       <view wx:for="{{roster}}" wx:key="_id" class="person-row"
@@ -122,12 +124,13 @@
             <text class="muted small">　{{item.genderText}}</text>
             <text wx:if="{{item.isTest}}" class="tag tag-test">测试</text>
             <text wx:if="{{item.isImported}}" class="tag tag-imported">导入</text>
+            <text wx:if="{{isLeague && item.teamRoleText}}" class="tag tag-open">{{item.teamRoleText}}</text>
           </view>
           <view wx:if="{{item.extraText}}" class="muted small">{{item.extraText}}</view>
           <view wx:if="{{item.remark}}" class="muted small">{{item.remark}}</view>
           <view wx:if="{{item.phone}}" class="muted small">{{item.phone}}</view>
         </view>
-        <view class="person-level">
+        <view wx:if="{{!isLeague}}" class="person-level">
           <text class="{{item.overridden ? 'level-fixed' : ''}}">{{item.levelText}}</text>
           <text wx:if="{{item.overridden}}" class="muted small">已调整</text>
         </view>
@@ -142,6 +145,12 @@
 
 <view wx:if="{{event && !failMessage && !loading}}" class="footer-bar">
   <button class="btn btn-plain" bindtap="viewLeaderboard">{{boardLabel}}</button>
-  <button class="btn btn-ghost" bindtap="goRandomEvents">随机事件</button>
-  <button class="btn" bindtap="goTournaments">赛事</button>
+  <!-- 随机事件与赛事是 HAT 那套现场流程的零件，联赛没有 -->
+  <block wx:if="{{isLeague}}">
+    <button class="btn" bindtap="goLeague">联赛</button>
+  </block>
+  <block wx:else>
+    <button class="btn btn-ghost" bindtap="goRandomEvents">随机事件</button>
+    <button class="btn" bindtap="goTournaments">赛事</button>
+  </block>
 </view>

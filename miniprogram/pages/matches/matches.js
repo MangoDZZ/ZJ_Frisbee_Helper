@@ -129,11 +129,21 @@ Page({
     wx.navigateTo({ url: '/pages/match-edit/match-edit?tournamentId=' + this.data.tournamentId })
   },
 
+  /**
+   * 点一场比赛。
+   *
+   * 组织者进记分页（能改），其他人进只读的逐分记录页——以前这里直接 return，
+   * 参与者点上去什么都不发生，等于看不到自己那场的逐分明细。
+   */
   editMatch: function (e) {
-    if (!this.data.isOwner) return
+    const id = e.currentTarget.dataset.id
+    if (!this.data.isOwner) {
+      wx.navigateTo({ url: '/pages/match-report/match-report?matchId=' + id })
+      return
+    }
     wx.navigateTo({
       url: '/pages/match-edit/match-edit?tournamentId=' + this.data.tournamentId +
-        '&matchId=' + e.currentTarget.dataset.id,
+        '&matchId=' + id,
     })
   },
 

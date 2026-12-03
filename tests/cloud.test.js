@@ -3918,6 +3918,77 @@ add('联赛：批量删除赛程的边界——空选择、不存在、非组织
   eq(mock.all('leagueFixtures').length, 1, '被拒绝后赛程还在')
 })
 
+add('联赛：逐分记录对参与者开放，且带上"接着哪条记录记"的冲突信息', async function () {
+  const ctx = await setupLeague([2, 2])
+  const f = ctx.fixtures[0]
+  const a = ctx.teams.filter(function (x) { return x.id === f.teamAId })[0]
+  const b = ctx.teams.filter(function (x) { return x.id === f.teamBId })[0]
+
+  const saved = await expectOk(as(OWNER, hatMatch, 'saveMatch', {
+    fixtureId: f._id,
+    participantsA: a.members, participantsB: b.members,
+    scoreA: 2, scoreB: 1, status: 'finished',
+    points: [
+      { team: 'A', scorer: a.members[0], assist: a.members[1] },
+      { team: 'A', scorer: a.members[0], assist: null },
+      { team: 'B', scorer: b.members[0], assist: null },
+    ],
+  }))
+
+  // 参与者（不是组织者）也能看这一场的逐分明细
+  mock.setOpenid('player-1')
+  const rep = await expectOk(as('player-1', hatMatch, 'getMatchReport', { matchId: saved._id }))
+  eq(rep.isLeague, true)
+  eq(rep.canManage, false)
+  eq(rep.eventId, ctx.eventId)
+  eq(rep.fixtureId, f._id)
+  eq(rep.match.scoreA, 2)
+  eq(rep.match.points.length, 3, '逐分记录要一条不少地返回')
+  eq(rep.match.points[0].team, 'A')
+  ok(rep.match.points[0].scorer && rep.match.points[0].scorer.name, '得分人要带姓名')
+  ok(rep.match.points[0].assist, '助攻人也要带姓名')
+  eq(rep.match.teamAName, a.name)
+
+  // 「已经录过战绩了」必须说清是哪一条：客户端靠它把人带到那条记录上，
+  // 否则只能反复刷新（v1.2.3 之前的死循环）
+  const e = await expectErr(as(OWNER, hatMatch, 'saveMatch', {
+    fixtureId: f._id,
+    participantsA: a.members, participantsB: b.members,
+    scoreA: 3, scoreB: 1, status: 'live',
+  }), 'CONFLICT')
+  eq(e.detail.matchId, saved._id, '冲突里要带上已有记录 id')
+  eq(e.detail.pointCount, 3)
+})
+
+add('HAT：逐分记录要等分队发布，未发布时参与者看不到', async function () {
+  const ctx = await setupTournament([3, 3])
+  const m = await expectOk(as(OWNER, hatMatch, 'saveMatch', matchData(ctx, {
+    points: [
+      { team: 'A', scorer: ctx.teams[0].memberIds[0], assist: null },
+    ],
+    scoreA: 1, scoreB: 0,
+  })))
+
+  mock.setOpenid('player-0')
+  const rep = await expectOk(as('player-0', hatMatch, 'getMatchReport', { matchId: m._id }))
+  eq(rep.isLeague, false)
+  eq(rep.match.points.length, 1)
+  eq(rep.tournamentName, '第 1 场')
+
+  // 把分队退回未发布：比赛里带着"谁和谁一队"，提前放出去等于提前泄底
+  mock.update('divisions', ctx.divisionId, { published: false })
+  await expectErr(as('player-0', hatMatch, 'getMatchReport', { matchId: m._id }),
+    'DIVISION_NOT_PUBLISHED', '未发布时参与者看不到')
+  // 组织者本来就能看未发布的分队
+  await expectOk(as(OWNER, hatMatch, 'getMatchReport', { matchId: m._id }))
+})
+
+add('逐分记录：不存在的 id 与缺参都会被拒绝', async function () {
+  await expectErr(as(OWNER, hatMatch, 'getMatchReport', {}), 'INVALID_INPUT')
+  await expectErr(as(OWNER, hatMatch, 'getMatchReport', { matchId: 'no-such-match' }),
+    'NOT_FOUND')
+})
+
   // ---------------------------------------------------------------- 运行
 
   ; (async function run() {

@@ -125,7 +125,8 @@
                   data-id="{{f._id}}" catchtap="togglePick">
               {{selMap[f._id] ? '✓' : ''}}
             </view>
-            <view class="fix-main" data-id="{{f._id}}" data-status="{{f.status}}" bindtap="openFixture">
+            <view class="fix-main" data-id="{{f._id}}" data-status="{{f.status}}" data-match="{{f.matchId}}"
+                  bindtap="openFixture">
               <view class="row-between">
                 <text class="strong">{{f.teamAName}}</text>
                 <text class="fix-score">{{f.scoreText}}</text>

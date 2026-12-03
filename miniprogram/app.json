@@ -16,6 +16,7 @@
     "pages/league-fixture/league-fixture",
     "pages/matches/matches",
     "pages/match-edit/match-edit",
+    "pages/match-report/match-report",
     "pages/leaderboard/leaderboard",
     "pages/stats/stats",
     "pages/my-stats/my-stats",

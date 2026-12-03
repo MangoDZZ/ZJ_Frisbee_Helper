@@ -68,6 +68,10 @@ Page({
         const e = d.event
         const expired = fmt.isSignupExpired(e)
         const full = e.remaining <= 0
+        // 泡泡要按"实际还能不能报名"显示：status 还停在 open、但报名已经截止
+        // （或名额已满）时，继续显示「报名中」就是自相矛盾——列表和详情页也必须是同一个口径，
+        // 所以这里和活动列表共用 fmt.eventState，而不是直接用 status。
+        const state = fmt.eventState(e)
         that.setData({
           loading: false,
           failMessage: '',
@@ -81,8 +85,8 @@ Page({
           mySignup: d.mySignup,
           timeText: fmt.formatRange(e.startTime, e.endTime),
           deadlineText: e.signupDeadline ? fmt.formatFullDateTime(e.signupDeadline) : '',
-          statusText: fmt.statusText(e.status),
-          statusClass: 'tag-' + e.status,
+          statusText: state.text,
+          statusClass: state.className,
           myLevelText: d.mySignup ? fmt.levelText(d.mySignup.selfLevel) : '',
           myGenderText: d.mySignup ? fmt.genderText(d.mySignup.gender) : '',
           canSignup: e.status === 'open' && !expired && (!full || !!d.mySignup),
@@ -190,6 +194,13 @@ Page({
     if (!this.data.matchEntryTournamentId) return this.goTournaments()
     wx.navigateTo({
       url: '/pages/matches/matches?tournamentId=' + this.data.matchEntryTournamentId,
+    })
+  },
+
+  /** 点最近比赛里的一场 → 逐分记录（只读，所有人都能看）。 */
+  openMatch: function (e) {
+    wx.navigateTo({
+      url: '/pages/match-report/match-report?matchId=' + e.currentTarget.dataset.id,
     })
   },
 

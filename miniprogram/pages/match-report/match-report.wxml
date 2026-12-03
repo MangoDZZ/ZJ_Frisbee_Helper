@@ -1,0 +1,81 @@
+<view class="page">
+  <view wx:if="{{failMessage}}" class="banner banner-error">{{failMessage}}</view>
+  <view wx:if="{{loading}}" class="empty">加载中…</view>
+
+  <block wx:elif="{{!failMessage}}">
+    <view class="card">
+      <view class="row-between">
+        <text class="card-title">{{eventName}}</text>
+        <text class="tag {{statusClass}}">{{statusText}}</text>
+      </view>
+      <view wx:if="{{subText}}" class="card-meta">{{subText}}</view>
+
+      <view class="score-box">
+        <text class="side-name">{{teamAName}}</text>
+        <text class="big-score">{{scoreText}}</text>
+        <text class="side-name">{{teamBName}}</text>
+      </view>
+      <view wx:if="{{clockText}}" class="card-meta center">{{clockText}}</view>
+
+      <view wx:if="{{mvpText}}" class="meta-line">
+        <text class="tag tag-mvp">本场 MVP</text>
+        <text class="small">{{mvpText}}</text>
+      </view>
+      <view wx:if="{{forfeitText}}" class="meta-line">
+        <text class="tag tag-full">弃赛</text>
+        <text class="small">{{forfeitText}}</text>
+      </view>
+      <view wx:if="{{notes}}" class="notes">{{notes}}</view>
+    </view>
+
+    <!-- 本场数据：以上场名单为基准，0 分的人也在表里 -->
+    <view wx:if="{{tallyA.length > 0 || tallyB.length > 0}}" class="card">
+      <view class="card-title">本场数据</view>
+      <view wx:if="{{tallyA.length > 0}}" class="tally-block">
+        <view class="tally-team">{{teamAName}}</view>
+        <view wx:for="{{tallyA}}" wx:key="_id" class="tally-row">
+          <text class="tally-name">{{item.name}}</text>
+          <text class="tally-num">{{item.text}}</text>
+        </view>
+      </view>
+      <view wx:if="{{tallyB.length > 0}}" class="tally-block">
+        <view class="tally-team">{{teamBName}}</view>
+        <view wx:for="{{tallyB}}" wx:key="_id" class="tally-row">
+          <text class="tally-name">{{item.name}}</text>
+          <text class="tally-num">{{item.text}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 逐分记录：列序与记分页一致（队伍、时刻、得分、助攻），换页面不用重新找列 -->
+    <view class="card">
+      <view class="row-between">
+        <text class="card-title">逐分记录</text>
+        <text class="muted small">{{points.length}} 分</text>
+      </view>
+      <block wx:if="{{hasTimeline}}">
+        <view class="pt-head">
+          <text class="pt-team">队伍</text>
+          <text class="pt-time">时刻</text>
+          <text class="pt-name">得分</text>
+          <text class="pt-name">助攻</text>
+        </view>
+        <view wx:for="{{points}}" wx:key="key" class="pt-row">
+          <text class="pt-team">{{item.teamName}}</text>
+          <text class="pt-time">{{item.timeText}}</text>
+          <text class="pt-name">{{item.scorerName}}</text>
+          <text class="pt-name muted">{{item.assistName || '—'}}</text>
+        </view>
+      </block>
+      <view wx:else class="field-hint">
+        这场只有比分，没有逐分明细（早期版本只记比分）。
+      </view>
+    </view>
+
+    <view class="footer-spacer"></view>
+  </block>
+</view>
+
+<view wx:if="{{!loading && !failMessage && canManage}}" class="footer-bar">
+  <button class="btn" bindtap="goEdit">去记分页</button>
+</view>

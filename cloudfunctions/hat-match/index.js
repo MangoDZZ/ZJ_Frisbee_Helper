@@ -863,9 +863,17 @@ const actions = {
 
     if (fixture) {
       // 一个赛程只能有一条比赛记录。重复录会变成两场比分，积分榜会重复计分。
-      const dup = await matches.where({ fixtureId: fixture._id }).limit(1).count()
-      if (dup.total > 0) {
-        return err('CONFLICT', '这场比赛已经录过战绩了，请刷新后重新打开')
+      // detail 里带上已存在那条的 id 与比分：客户端能直接说清"去接着哪条记录记"，
+      // 而不是让人反复刷新——v1.2.3 之前这个错误确实会一直卡住。
+      const dup = await matches.where({ fixtureId: fixture._id }).limit(1).get()
+      const dupRow = (dup.data && dup.data[0]) || null
+      if (dupRow) {
+        return err('CONFLICT', '这场比赛已经录过战绩了', {
+          matchId: dupRow._id,
+          pointCount: (dupRow.points || []).length,
+          scoreA: dupRow.scoreA,
+          scoreB: dupRow.scoreB,
+        })
       }
     }
 
@@ -981,6 +989,106 @@ const actions = {
     const forbidden = requireManage(ctx.value.evt, r)
     if (forbidden) return forbidden
     return ok(await buildLeagueMatchContext(ctx.value))
+  },
+
+  /**
+   * 单场比赛的逐分记录（只读）。
+   *
+   * 记分页只对组织者开放，参与者以前看不到某一场的逐分明细。这里给一条**只读**通道：
+   * 只要能看到这个活动，就能看这场的比分、每分是谁得的、谁助攻、第几分钟。
+   *
+   * 两条刻意的限制：
+   *  - HAT 的分队结果还没发布时，**参与者**看不到（`DIVISION_NOT_PUBLISHED`）。
+   *    比赛记录里带着"谁和谁一队"，提前放出去等于提前泄底，和比赛列表页同一口径。
+   *    组织者不受这条限制：他们要能随时回看旧账，哪怕分队后来被撤回重排。
+   *  - 联赛不采集水平，所以这里连 level 都不查，只取姓名。
+   */
+  async getMatchReport (d, r) {
+    const matchId = trimStr(d.matchId)
+    if (!matchId) return err('INVALID_INPUT', '缺少比赛记录 id')
+    const one = await matches.doc(matchId).get().catch(function () { return null })
+    if (!one || !one.data) return err('NOT_FOUND', '比赛记录不存在')
+    const rec = Object.assign({ _id: matchId }, one.data)
+
+    // 这里刻意**不复用 resolveMatchContext**：那个函数是给"录战绩"用的，
+    // 它要求分队必须已发布。看一份历史记录不该被这个条件挡住——组织者要能在
+    // 分队撤回重排之后再回头看旧账。所以只读这一侧自己解析上下文。
+    const league = !!rec.fixtureId
+    let evt = null
+    let division = null
+    let tournamentName = ''
+    let roundText = ''
+
+    if (league) {
+      const fxRes = await leagueFixtures.doc(rec.fixtureId).get().catch(function () { return null })
+      if (!fxRes || !fxRes.data) return err('NOT_FOUND', '对应的赛程已被删除')
+      const fx = fxRes.data
+      const e = await store.loadEvent(db, fx.eventId)
+      if (e.error) return e.error
+      evt = e.value
+
+      const teamRows = await fetchByIds(db, 'leagueTeams', [fx.teamAId, fx.teamBId])
+      const byTeam = {}
+      for (let i = 0; i < teamRows.length; i++) byTeam[teamRows[i]._id] = teamRows[i]
+      // 队伍名按"当时的对阵"来，队伍解散了就明说，不要拿别的队顶替
+      division = {
+        teams: [
+          { index: 0, name: (byTeam[fx.teamAId] || { name: '(已解散)' }).name, memberIds: [] },
+          { index: 1, name: (byTeam[fx.teamBId] || { name: '(已解散)' }).name, memberIds: [] },
+        ],
+      }
+      tournamentName = '第 ' + fx.round + ' 轮'
+      roundText = (fx.group ? fx.group + ' 组 · ' : '') + '第 ' + fx.round + ' 轮'
+    } else {
+      const t = await store.loadTournament(db, rec.tournamentId)
+      if (t.error) return t.error
+      evt = t.value.evt
+      tournamentName = t.value.tournament.name || ''
+    }
+
+    const noView = await store.requireEventView(db, evt, r)
+    if (noView) return noView
+    const canManage = roles.canManageEvent(r, evt)
+
+    if (!league) {
+      if (!canManage) {
+        const dv = await loadPublishedDivision(rec.tournamentId)
+        if (dv.error) {
+          return err('DIVISION_NOT_PUBLISHED', '这场比赛的队伍还没公布，暂时看不到逐分记录')
+        }
+        division = dv.value
+      } else {
+        // 管理身份优先用**这场比赛当时那份**分队：之后重新分队也不会让旧记录的队名错位
+        const divRes = rec.divisionId
+          ? await divisions.doc(rec.divisionId).get().catch(function () { return null })
+          : null
+        division = divRes && divRes.data ? divRes.data : null
+        if (!division) {
+          const dv = await loadPublishedDivision(rec.tournamentId)
+          if (dv.error) return dv.error
+          division = dv.value
+        }
+      }
+    }
+
+    const su = await store.loadSignups(db, evt._id)
+    const m = decorateMatch(rec, division, su.byId)
+
+    return ok({
+      eventId: evt._id,
+      eventName: evt.name,
+      eventType: eventConfig.typeOf(evt),
+      isLeague: league,
+      canManage: canManage,
+      // 组织者从这一页跳去记分页时要用，前端不该反推这两个 id
+      fixtureId: rec.fixtureId || '',
+      tournamentId: rec.tournamentId || '',
+      tournamentName: tournamentName,
+      roundText: roundText,
+      // 规则快照：这场是按当时的规则打完的，之后改规则不影响这一页的解释
+      rules: matchRules.normalizeRules(rec.matchRules),
+      match: m,
+    })
   },
 
   /** 单场赛事的比赛列表。参与者需要该赛事已发布分队。 */

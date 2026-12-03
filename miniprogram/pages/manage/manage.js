@@ -15,6 +15,8 @@ Page({
     statusText: '',
     isOwner: false,
     boardLabel: '积分榜',
+    // 联赛的管理台与 HAT 不是同一套东西：没有分队、没有约束、没有赛事
+    isLeague: false,
     roster: [],
     constraints: [],
     summary: '',
@@ -48,11 +50,16 @@ Page({
     const that = this
     return api.event('detail', { eventId: this.data.eventId }, { loading: false, toastError: false })
       .then(function (d) {
+        const e = d.event
+        const isLeague = eventConfig.isLeagueType(e.type)
         that.setData({
-          event: d.event,
-          statusText: fmt.statusText(d.event.status),
-          boardLabel: eventConfig.boardLabel(d.event.type),
+          event: e,
+          statusText: fmt.statusText(e.status),
+          boardLabel: eventConfig.boardLabel(e.type),
           isOwner: !!d.isOwner,
+          // 联赛的管理台只保留"名单"这一件事。分队约束、分层统计、随机事件、
+          // 赛事都不属于联赛：它们是"现场把人随机分队"那一套的零件。
+          isLeague: isLeague,
         })
         if (!d.canManage) {
           // 组织者和管理员对**所有**活动都有管理权，所以这里挡的其实是"一般用户
@@ -62,7 +69,10 @@ Page({
         }
         return Promise.all([
           api.signup('listAll', { eventId: that.data.eventId }, { loading: false }),
-          api.team('listConstraints', { eventId: that.data.eventId }, { loading: false }),
+          // 联赛没有分队约束，不必为一个注定空的结果多跑一次云函数
+          isLeague
+            ? Promise.resolve({ list: [] })
+            : api.team('listConstraints', { eventId: that.data.eventId }, { loading: false }),
           // 只用来决定测试数据卡片显不显示，真正的拦截在云函数里
           api.admin('whoami', {}, { loading: false, toastError: false })
             .catch(function () { return { isAdmin: false } }),
@@ -92,6 +102,8 @@ Page({
         levelText: fmt.levelText(s.level),
         overridden: s.adminLevel != null,
         extraText: extras.join(' · '),
+        // 联赛名单里最要紧的信息是"这个人在不在队里"（水平的调整对联赛无意义）
+        teamRoleText: s.teamRole === 'captain' ? '队长' : (s.teamId ? '队员' : ''),
       })
     })
     const testCount = decorated.filter(function (s) { return s.isTest }).length
@@ -130,6 +142,8 @@ Page({
   // ---------------- 水平覆盖 ----------------
 
   editLevel: function (e) {
+    // 联赛不采集水平（`needsLevel()` 按类型判定），改水平对它没有任何意义
+    if (this.data.isLeague) return
     const that = this
     const row = this.data.roster[e.currentTarget.dataset.index]
     wx.showActionSheet({
@@ -401,6 +415,10 @@ Page({
 
   goTournaments: function () {
     wx.navigateTo({ url: '/pages/tournaments/tournaments?eventId=' + this.data.eventId })
+  },
+
+  goLeague: function () {
+    wx.navigateTo({ url: '/pages/league/league?eventId=' + this.data.eventId })
   },
 
   viewLeaderboard: function () {

@@ -1,0 +1,107 @@
+.score-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20rpx;
+  padding: 24rpx 0 8rpx;
+}
+.side-name {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #1f2937;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.big-score {
+  flex: none;
+  font-size: 56rpx;
+  font-weight: 700;
+  color: var(--theme-ink);
+  font-variant-numeric: tabular-nums;
+}
+.meta-line {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  margin-top: 12rpx;
+}
+.notes {
+  margin-top: 16rpx;
+  padding: 16rpx 20rpx;
+  background: #f7f8fa;
+  border-radius: 10rpx;
+  font-size: 26rpx;
+  color: #4b5563;
+}
+
+/* 本场数据：按队分成两块 */
+.tally-block { margin-top: 16rpx; }
+.tally-team {
+  font-size: 24rpx;
+  color: #8a9099;
+  padding-bottom: 8rpx;
+  border-bottom: 2rpx solid #eef0f2;
+}
+.tally-row {
+  display: flex;
+  align-items: center;
+  padding: 12rpx 0;
+  border-bottom: 2rpx solid #f7f8fa;
+  font-size: 28rpx;
+}
+.tally-row:last-child { border-bottom: none; }
+.tally-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tally-num {
+  flex: none;
+  color: #4b5563;
+  font-size: 26rpx;
+}
+
+/* 逐分记录：列宽与记分页保持一致（队伍、时刻、得分、助攻） */
+.pt-head,
+.pt-row {
+  display: flex;
+  align-items: center;
+  padding: 16rpx 0;
+  font-size: 26rpx;
+}
+.pt-head {
+  color: #8a9099;
+  font-size: 24rpx;
+  border-bottom: 2rpx solid #eef0f2;
+}
+.pt-row { border-bottom: 2rpx solid #f4f5f7; }
+.pt-row:last-child { border-bottom: none; }
+.pt-team {
+  flex: none;
+  width: 156rpx;
+  padding-right: 12rpx;
+  color: #4b5563;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pt-time {
+  flex: none;
+  width: 108rpx;
+  color: #8a9099;
+  font-size: 24rpx;
+  font-variant-numeric: tabular-nums;
+}
+.pt-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

@@ -22,6 +22,7 @@ const SUITES = [
   ['时间与展示', 'format.test.js'],
   ['云函数报错翻译', 'api-error.test.js'],
   ['云函数逻辑', 'cloud.test.js'],
+  ['记分页回填与冲突', 'match-edit.test.js'],
   ['页面一致性', 'check-pages.js'],
 ]
 

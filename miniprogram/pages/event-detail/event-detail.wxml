@@ -68,7 +68,9 @@
         </text>
       </view>
       <view wx:if="{{recentMatches.length > 0}}" class="match-list">
-        <view wx:for="{{recentMatches}}" wx:key="_id" class="match-line">
+        <!-- 每一场都能点进逐分记录。整张卡本身是「去比赛列表」，所以这里要 catchtap -->
+        <view wx:for="{{recentMatches}}" wx:key="_id" class="match-line"
+              data-id="{{item._id}}" catchtap="openMatch">
           <text class="match-teams">{{item.teamAName}} vs {{item.teamBName}}</text>
           <text class="match-score {{item.live ? 'match-live' : ''}}">
             {{item.scoreText}}{{item.live ? ' 进行中' : ''}}
