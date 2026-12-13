@@ -19,7 +19,7 @@
       <view wx:if="{{mode === 'league'}}" class="rule-block">
         <view class="rule-item">
           <text class="rule-label">赛制</text>
-          <text>队伍积分制：并列时依次比相互战绩、净胜分、总得分</text>
+          <text>队伍积分制：并列时依次比相互战绩、净胜分、总得分。相互战绩只在并列队伍彼此都交过手、且交手场次相同时才用，否则直接比净胜分</text>
         </view>
         <view wx:if="{{groups.length > 0}}" class="rule-item">
           <text class="rule-label">分组</text>

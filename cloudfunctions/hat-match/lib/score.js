@@ -512,10 +512,15 @@ function computeLeagueTable (teams, matchList, fixtures, opts) {
 /**
  * 给联赛积分榜排名次。
  *
- * 排序依据（plan v1.2.0 第 6 条）：积分 → 相互战绩 → 净胜分 → 总得分 → 队名。
+ * 排序依据（plan v1.2.0 第 6 条，v1.2.4 修正）：积分 → 相互战绩 → 净胜分 → 总得分 → 队名。
  *
  * "相互战绩"只算**并列队伍之间**的比赛（小联赛积分），这是足球/飞盘联赛的通行做法：
  * 用全联赛总分比较会让"欺负弱队刷净胜球"变成最优策略。
+ *
+ * **但只有迷你联赛完整时才认相互战绩**（v1.2.4）：并列队伍必须两两都交过手、且交手场次
+ * 相同，才算"它们之间的比较"有意义。否则会出现这种荒唐结果——6 支队同为 3 分，
+ * 其中一支净胜分 +11（全联赛最好）却因为"还没和那几支队伍打过"而 h2h=0，被排到最后。
+ * 不完整时直接跳过相互战绩，按净胜分比，与普通积分榜一致。
  *
  * 四项完全相同则并列同名次——不给它硬造一个先后，否则名次会随队伍 id 变。
  *
@@ -561,13 +566,16 @@ function rankTeamRows (rows, matchList, opts) {
       let j = i
       while (j < group.length && group[j].points === group[i].points) j++
       const tie = group.slice(i, j)
+      const peerIds = tie.map(function (x) { return x.teamId })
+      // 只有"并列队伍两两交手且场次相同"时，相互战绩才是一个公平的比较口径
+      const useH2h = tie.length > 1 && completeMiniLeague(peerIds, played)
 
       const withH2h = tie.map(function (r) {
         return Object.assign({}, r, {
-          h2h: tie.length > 1
-            ? headToHeadPoints(r.teamId, tie.map(function (x) { return x.teamId }),
-              played, { win: win, draw: draw, loss: loss })
+          h2h: useH2h
+            ? headToHeadPoints(r.teamId, peerIds, played, { win: win, draw: draw, loss: loss })
             : 0,
+          h2hUsed: useH2h,
         })
       })
       withH2h.sort(function (a, c) {
@@ -585,7 +593,8 @@ function rankTeamRows (rows, matchList, opts) {
     for (let k = 0; k < ranked.length; k++) {
       const r = ranked[k]
       r.diff = r.scoreFor - r.scoreAgainst
-      const key = [r.points, r.h2h, r.diff, r.scoreFor].join('|')
+      // 没用相互战绩时不要把它写进 key：都是 0，写进去只会让人以为它参与了比较
+      const key = [r.points, r.h2hUsed ? r.h2h : '-', r.diff, r.scoreFor].join('|')
       if (key !== prevKey) {
         rank = k + 1
         prevKey = key
@@ -595,6 +604,41 @@ function rankTeamRows (rows, matchList, opts) {
     }
   }
   return out
+}
+
+/**
+ * 并列队伍之间是否打完了"完整的迷你联赛"：两两都交过手，且每对场次相同。
+ *
+ * 只要有一对没打过（赛程还没排完、或者只录了一部分），迷你联赛就不成立——
+ * 少打几场的那支队必然 h2h 偏低，这时候用它排序等于按"谁运气好先打完"排名。
+ * 场次不相等同样不行：A 跟 B 打了两场、跟 C 只打了一场，A 的 h2h 天然更容易堆高。
+ */
+function completeMiniLeague (peerIds, matchList) {
+  const n = peerIds.length
+  if (n < 2) return false
+  const index = {}
+  for (let i = 0; i < n; i++) index[peerIds[i]] = i
+
+  const count = {}
+  for (let i = 0; i < matchList.length; i++) {
+    const m = matchList[i]
+    const a = index[m.teamAId]
+    const b = index[m.teamBId]
+    if (a === undefined || b === undefined || a === b) continue
+    const key = a < b ? a + '|' + b : b + '|' + a
+    count[key] = (count[key] || 0) + 1
+  }
+
+  let expect = null
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const c = count[i + '|' + j] || 0
+      if (c === 0) return false
+      if (expect === null) expect = c
+      else if (c !== expect) return false
+    }
+  }
+  return true
 }
 
 /** 一支队在"并列组内部"的积分。 */
@@ -646,4 +690,5 @@ module.exports = {
   computeTeamRecords: computeTeamRecords,
   computeLeagueTable: computeLeagueTable,
   rankTeamRows: rankTeamRows,
+  completeMiniLeague: completeMiniLeague,
 }

@@ -3636,6 +3636,50 @@ add('联赛：积分榜按积分 → 相互战绩 → 净胜分排序，整队�
   eq(a2.won, 3, '弃权判胜也算一场胜')
 })
 
+add('联赛：赛程还没打完时，同分按净胜分排而不是按残缺的相互战绩（v1.2.4）', async function () {
+  // 六支队、单循环排满，但只录了其中 5 场：A/B/D 三队之间互有交手，C 和 F 谁都没碰上
+  const ctx = await setupLeague([2, 2, 2, 2, 2, 2])
+  const byPair = {}
+  ctx.fixtures.forEach(function (x) {
+    byPair[[x.teamAId, x.teamBId].sort().join('|')] = x
+  })
+  function fixtureBetween (i, j) {
+    return byPair[[ctx.teams[i].id, ctx.teams[j].id].sort().join('|')]
+  }
+  function ids (i) { return ctx.teams[i].members }
+  async function play (i, j, scoreI, scoreJ) {
+    const fx = fixtureBetween(i, j)
+    const iIsA = fx.teamAId === ctx.teams[i].id
+    await expectOk(as(OWNER, hatMatch, 'saveMatch', {
+      fixtureId: fx._id,
+      participantsA: ids(iIsA ? i : j),
+      participantsB: ids(iIsA ? j : i),
+      scoreA: iIsA ? scoreI : scoreJ,
+      scoreB: iIsA ? scoreJ : scoreI,
+      status: 'finished',
+    }))
+  }
+
+  await play(0, 1, 13, 2)   // A 胜 B
+  await play(3, 0, 13, 2)   // D 胜 A
+  await play(1, 3, 13, 12)  // B 胜 D
+  await play(2, 4, 13, 0)   // C 大胜 E
+  await play(5, 2, 13, 11)  // F 胜 C
+
+  const board = await expectOk(as(OWNER, hatMatch, 'leaderboard', { eventId: ctx.eventId }))
+  const tied = board.teams.filter(function (t) { return t.points === 3 })
+  eq(tied.length, 5, '五支队同为 3 分')
+  const order = tied.map(function (t) { return t.name })
+  const c = ctx.teams[2].name
+  eq(order[0], c, 'C 的净胜分 +11 最好，必须是同分组里第一')
+  eq(tied[0].rank, 1, '名次也要从 1 开始')
+  // 同分组内部必须按净胜分严格降序
+  for (let i = 1; i < tied.length; i++) {
+    ok(tied[i - 1].diff >= tied[i].diff, '同分组应按净胜分降序')
+  }
+})
+
+
 add('联赛：报名接口拒绝个人报名，要走来入队', async function () {
   const id = await createLeague()
   mock.setOpenid(ALICE)

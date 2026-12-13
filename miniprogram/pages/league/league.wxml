@@ -160,7 +160,7 @@
         </view>
         <view wx:if="{{tableRulesText}}" class="field-hint">{{tableRulesText}}</view>
         <view class="field-hint">
-          {{groups.length > 0 ? '各小组独立排名。' : ''}}并列时依次比相互战绩、净胜分、总得分。
+          {{groups.length > 0 ? '各小组独立排名。' : ''}}并列时依次比相互战绩、净胜分、总得分；相互战绩只在并列队伍彼此都交过手且场次相同时才用。
         </view>      </view>
 
       <view wx:if="{{table.length > 0}}" class="card">

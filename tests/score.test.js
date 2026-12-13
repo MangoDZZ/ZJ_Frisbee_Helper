@@ -704,6 +704,100 @@ test('随机事件：返回里不含 level（水平不公开）', function () {
   ok(JSON.stringify(res).indexOf('level') < 0, '整个返回里都不该出现 level')
 })
 
+// ---------------------------------------------------------------- 联赛并列排名（v1.2.4）
+
+function leagueRank (teams, matches) {
+  const rows = score.computeLeagueTable(teams, matches, [], {})
+  return score.rankTeamRows(rows, matches, {})
+}
+
+function names (ranked) {
+  return ranked.map(function (r) { return r.name }).join(',')
+}
+
+test('联赛排名：迷你联赛不完整时不比相互战绩，按净胜分排', function () {
+  // 六支队同为 3 分，C 的净胜分 +11 是最好的
+  const T = ['A', 'B', 'C', 'D', 'E', 'F'].map(function (n, i) {
+    return { _id: 't' + i, name: n }
+  })
+  const M = [
+    { teamAId: 't0', teamBId: 't1', scoreA: 13, scoreB: 2 },   // A 胜 B
+    { teamAId: 't3', teamBId: 't0', scoreA: 13, scoreB: 2 },   // D 胜 A
+    { teamAId: 't1', teamBId: 't3', scoreA: 13, scoreB: 12 },  // B 胜 D
+    { teamAId: 't2', teamBId: 't4', scoreA: 13, scoreB: 0 },   // C 胜 E
+    { teamAId: 't5', teamBId: 't2', scoreA: 13, scoreB: 11 },  // F 胜 C
+  ]
+  const ranked = leagueRank(T, M)
+  eq(ranked[0].name, 'C', '净胜分 +11 应是第一，不能被"还没交手过"拖到最后')
+  const order = names(ranked.filter(function (r) { return r.points === 3 }))
+  eq(order, 'C,D,F,A,B', '同分的五支队按净胜分降序')
+  ranked.forEach(function (r) {
+    if (r.points === 3) ok(r.h2hUsed === false, '不完整的迷你联赛不该启用相互战绩')
+  })
+})
+
+test('联赛排名：迷你联赛完整时相互战绩仍然优先于净胜分', function () {
+  // A 与 B 同为 3 分且彼此交手过；B 的整体净胜分高得多
+  const T = ['A', 'B', 'C', 'D'].map(function (n, i) { return { _id: 't' + i, name: n } })
+  const M = [
+    { teamAId: 't0', teamBId: 't1', scoreA: 13, scoreB: 12 },  // A 胜 B（只差 1 分）
+    { teamAId: 't2', teamBId: 't0', scoreA: 13, scoreB: 0 },   // C 大胜 A
+    { teamAId: 't1', teamBId: 't3', scoreA: 13, scoreB: 0 },   // B 大胜 D
+    { teamAId: 't2', teamBId: 't3', scoreA: 13, scoreB: 0 },   // C 大胜 D（让 C 独自领跑）
+  ]
+  const ranked = leagueRank(T, M)
+  const a = ranked.filter(function (r) { return r.name === 'A' })[0]
+  const b = ranked.filter(function (r) { return r.name === 'B' })[0]
+  eq(a.points, 3)
+  eq(b.points, 3)
+  ok(b.diff > a.diff, 'B 的净胜分确实更好')
+  ok(a.rank < b.rank, '两队交手过，相互战绩优先：A 胜 B 所以 A 在前')
+  ok(a.h2hUsed === true)
+})
+
+test('联赛排名：并列队伍之间场次不相等时也不比相互战绩', function () {
+  // A-B 打了两场（各胜一场），A-C 只打一场（C 胜），B-C 没打过
+  const T = ['A', 'B', 'C'].map(function (n, i) { return { _id: 't' + i, name: n } })
+  const M = [
+    { teamAId: 't0', teamBId: 't1', scoreA: 13, scoreB: 10 },
+    { teamAId: 't1', teamBId: 't0', scoreA: 13, scoreB: 10 },
+    { teamAId: 't2', teamBId: 't0', scoreA: 13, scoreB: 0 },
+  ]
+  const ranked = leagueRank(T, M)
+  ok(ranked.every(function (r) { return r.h2hUsed === false }), '三队同分但赛程不完整，应跳过相互战绩')
+})
+
+test('完整迷你联赛的判定：两两交手且场次相同才算', function () {
+  const peers = ['a', 'b', 'c']
+  ok(score.completeMiniLeague(peers, []) === false, '一场没打')
+  ok(score.completeMiniLeague(['a'], []) === false, '只有一支队没有比较对象')
+
+  const single = [
+    { teamAId: 'a', teamBId: 'b', scoreA: 1, scoreB: 0 },
+    { teamAId: 'a', teamBId: 'c', scoreA: 1, scoreB: 0 },
+    { teamAId: 'b', teamBId: 'c', scoreA: 1, scoreB: 0 },
+  ]
+  ok(score.completeMiniLeague(peers, single) === true, '单循环打完')
+
+  const double = single.concat([
+    { teamAId: 'b', teamBId: 'a', scoreA: 1, scoreB: 0 },
+    { teamAId: 'c', teamBId: 'a', scoreA: 1, scoreB: 0 },
+    { teamAId: 'c', teamBId: 'b', scoreA: 1, scoreB: 0 },
+  ])
+  ok(score.completeMiniLeague(peers, double) === true, '双循环打完也算完整')
+
+  const uneven = single.concat([
+    { teamAId: 'b', teamBId: 'a', scoreA: 1, scoreB: 0 },
+  ])
+  ok(score.completeMiniLeague(peers, uneven) === false, 'A-B 打了两场、其余各一场：场次不等，不算完整')
+
+  // 与并列组之外队伍的比赛不参与判定
+  const withOutsider = single.concat([
+    { teamAId: 'a', teamBId: 'z', scoreA: 1, scoreB: 0 },
+  ])
+  ok(score.completeMiniLeague(peers, withOutsider) === true, '组外比赛不影响判定')
+})
+
 // ---------------------------------------------------------------- 汇总
 
 console.log('')
